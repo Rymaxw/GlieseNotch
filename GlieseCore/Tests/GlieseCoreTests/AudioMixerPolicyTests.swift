@@ -109,12 +109,153 @@ struct AudioMixerPolicyTests {
         #expect(daemon == nil)
     }
 
-    @Test("Process exclusion prevents Gliese self-tapping and protects active call AEC")
+    @Test("Process exclusion prevents Gliese self-tapping and protects active call AEC while keeping Discord mixable")
     func processExclusions() {
         #expect(AudioMixerPolicy.shouldExcludeProcess(bundleIdentifier: "com.rymaxw.gliese"))
         #expect(!AudioMixerPolicy.shouldExcludeProcess(bundleIdentifier: "com.spotify.client"))
         #expect(!AudioMixerPolicy.shouldExcludeProcess(bundleIdentifier: "us.zoom.xos", isCapturingMicrophoneInput: false))
         #expect(AudioMixerPolicy.shouldExcludeProcess(bundleIdentifier: "us.zoom.xos", isCapturingMicrophoneInput: true))
+        // Discord must remain mixable even when capturing microphone input
+        #expect(!AudioMixerPolicy.shouldExcludeProcess(bundleIdentifier: "com.hnc.Discord", isCapturingMicrophoneInput: false))
+        #expect(!AudioMixerPolicy.shouldExcludeProcess(bundleIdentifier: "com.hnc.Discord", isCapturingMicrophoneInput: true))
+    }
+
+    @Test("Canonical app bundle ID maps Discord, Electron, Chromium, and WebKit helpers to root apps")
+    func canonicalBundleIdentifierRollup() {
+        // Discord helpers (mixed case and role segments)
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("com.hnc.Discord") == "com.hnc.Discord")
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("com.hnc.Discord.helper") == "com.hnc.Discord")
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("com.hnc.Discord.Helper") == "com.hnc.Discord")
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("com.hnc.Discord.helper.Renderer") == "com.hnc.Discord")
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("com.hnc.Discord.helper.(Renderer)") == "com.hnc.Discord")
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("com.hnc.Discord.Helper (GPU)") == "com.hnc.Discord")
+
+        // Electron, Chromium, and media player helpers
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("com.tinyspeck.slackmacgap.helper.(Renderer)") == "com.tinyspeck.slackmacgap")
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("com.brave.Browser.helper.Renderer") == "com.brave.Browser")
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("com.brave.Browser.helper") == "com.brave.Browser")
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("com.spotify.client.helper") == "com.spotify.client")
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("com.google.Chrome.helper.Renderer") == "com.google.Chrome")
+
+        // WebKit helpers map to Safari
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("com.apple.WebKit.GPU") == "com.apple.Safari")
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("com.apple.WebKit.WebContent") == "com.apple.Safari")
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("com.apple.WebKit.Networking") == "com.apple.Safari")
+
+        // Unrelated app names containing the substring "helper" inside a segment are untouched
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("com.example.myhelperapp") == "com.example.myhelperapp")
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier("") == "")
+        #expect(AudioMixerPolicy.canonicalAppBundleIdentifier(nil) == "")
+    }
+
+    @Test("Multi-hop BSD parent chains roll up to regular apps and detect Gliese descendants")
+    func multiHopParentChains() {
+        // 600 (Discord Audio Worklet) -> 500 (Discord Renderer) -> 400 (Discord GPU) -> 300 (Discord Main) -> 1 (launchd)
+        let parents: [Int32: Int32] = [600: 500, 500: 400, 400: 300, 300: 1]
+        let regularApps: Set<Int32> = [300]
+
+        let resolved = AudioMixerPolicy.owningRegularAppPID(
+            responsiblePID: 600,
+            isRegularApp: { regularApps.contains($0) },
+            parentPID: { parents[$0] ?? 0 }
+        )
+        #expect(resolved == 300)
+
+        // Exceeding maxParentSearchDepth (6) stops safely
+        let deepParents: [Int32: Int32] = [10: 9, 9: 8, 8: 7, 7: 6, 6: 5, 5: 4, 4: 3, 3: 1]
+        #expect(AudioMixerPolicy.owningRegularAppPID(
+            responsiblePID: 10,
+            isRegularApp: { $0 == 3 },
+            parentPID: { deepParents[$0] ?? 0 }
+        ) == nil)
+
+        // Self/descendant check walks full BSD chain and honors responsiblePID
+        #expect(AudioMixerPolicy.isSelfOrDescendant(pid: 600, selfPID: 300, parentPID: { parents[$0] ?? 0 }))
+        #expect(AudioMixerPolicy.isSelfOrDescendant(pid: 999, selfPID: 300, responsiblePID: 300, parentPID: { _ in 1 }))
+        #expect(!AudioMixerPolicy.isSelfOrDescendant(pid: 600, selfPID: 999, parentPID: { parents[$0] ?? 0 }))
+    }
+
+    @Test("Non-app daemons, Apple UI agents, and orphan helpers are rejected while valid apps pass")
+    func daemonAndHelperRejection() {
+        // System daemons & Apple non-regular agents rejected
+        #expect(!AudioMixerPolicy.isEligibleMixerSource(bundleIdentifier: "systemsoundserverd", activationPolicy: .none))
+        #expect(!AudioMixerPolicy.isEligibleMixerSource(bundleIdentifier: "com.apple.systemsoundserverd", activationPolicy: .none))
+        #expect(!AudioMixerPolicy.isEligibleMixerSource(bundleIdentifier: "com.apple.mediaremoted", activationPolicy: .none))
+        #expect(!AudioMixerPolicy.isEligibleMixerSource(bundleIdentifier: "com.apple.avconferenced", activationPolicy: .none))
+        #expect(!AudioMixerPolicy.isEligibleMixerSource(bundleIdentifier: "com.apple.audiomxd", activationPolicy: .none))
+        #expect(!AudioMixerPolicy.isEligibleMixerSource(bundleIdentifier: "com.apple.universalaccessd", activationPolicy: .prohibited))
+        #expect(!AudioMixerPolicy.isEligibleMixerSource(bundleIdentifier: "com.apple.controlcenter", activationPolicy: .accessory, bundlePath: "/System/Library/CoreServices/ControlCenter.app"))
+        #expect(!AudioMixerPolicy.isEligibleMixerSource(bundleIdentifier: "com.apple.Siri", activationPolicy: .accessory, bundlePath: "/System/Library/CoreServices/Siri.app"))
+        #expect(!AudioMixerPolicy.isEligibleMixerSource(bundleIdentifier: "com.apple.PowerChime", activationPolicy: .accessory, bundlePath: "/System/Library/CoreServices/PowerChime.app"))
+        #expect(!AudioMixerPolicy.isEligibleMixerSource(bundleIdentifier: "com.rymaxw.gliese", activationPolicy: .accessory, bundlePath: "/Applications/Gliese.app"))
+        #expect(!AudioMixerPolicy.isEligibleMixerSource(bundleIdentifier: "", activationPolicy: .regular))
+
+        // Orphan third-party helpers (by bundle ID or nested path) rejected when not rolled up
+        #expect(!AudioMixerPolicy.isEligibleMixerSource(
+            bundleIdentifier: "com.hnc.Discord.helper.Renderer",
+            activationPolicy: .accessory,
+            bundlePath: "/Applications/Discord.app/Contents/Frameworks/Discord Helper (Renderer).app"
+        ))
+        #expect(!AudioMixerPolicy.isEligibleMixerSource(
+            bundleIdentifier: "com.example.OrphanNested",
+            activationPolicy: .accessory,
+            bundlePath: "/Applications/Parent.app/Contents/Helpers/OrphanNested.app"
+        ))
+
+        // Regular apps accepted
+        #expect(AudioMixerPolicy.isEligibleMixerSource(bundleIdentifier: "com.hnc.Discord", activationPolicy: .regular, bundlePath: "/Applications/Discord.app"))
+        #expect(AudioMixerPolicy.isEligibleMixerSource(bundleIdentifier: "com.apple.Safari", activationPolicy: .regular, bundlePath: "/Applications/Safari.app"))
+
+        // Third-party standalone accessory .app accepted as source candidate
+        #expect(AudioMixerPolicy.isEligibleMixerSource(
+            bundleIdentifier: "com.example.MenuBarRadio",
+            activationPolicy: .accessory,
+            bundlePath: "/Applications/MenuBarRadio.app"
+        ))
+    }
+
+    @Test("Mixer row display filters idle clutter while preserving active, pinned, and customized apps")
+    func mixerRowVisibilityFiltering() {
+        let defaultSetting = AudioMixerPolicy.AppAudioSetting(bundleIdentifier: "net.whatsapp.WhatsApp")
+        let loweredSetting = AudioMixerPolicy.AppAudioSetting(bundleIdentifier: "com.hnc.Discord", volume: 0.5)
+        let mutedSetting = AudioMixerPolicy.AppAudioSetting(bundleIdentifier: "com.hnc.Discord", volume: 1.0, isMuted: true)
+        let routedSetting = AudioMixerPolicy.AppAudioSetting(bundleIdentifier: "com.hnc.Discord", selectedDeviceUID: "USB-DAC")
+
+        // Idle non-pinned regular app is hidden
+        #expect(!AudioMixerPolicy.shouldDisplayMixerRow(
+            bundleIdentifier: "net.whatsapp.WhatsApp",
+            activationPolicy: .regular,
+            isRunningOutput: false,
+            setting: defaultSetting,
+            hasActiveTapEngine: false
+        ))
+
+        // Active regular app is shown
+        #expect(AudioMixerPolicy.shouldDisplayMixerRow(
+            bundleIdentifier: "net.whatsapp.WhatsApp",
+            activationPolicy: .regular,
+            isRunningOutput: true,
+            setting: defaultSetting,
+            hasActiveTapEngine: false
+        ))
+
+        // Idle regular app with custom volume, mute, custom route, or active tap engine is kept
+        #expect(AudioMixerPolicy.shouldDisplayMixerRow(bundleIdentifier: "com.hnc.Discord", activationPolicy: .regular, isRunningOutput: false, setting: loweredSetting, hasActiveTapEngine: false))
+        #expect(AudioMixerPolicy.shouldDisplayMixerRow(bundleIdentifier: "com.hnc.Discord", activationPolicy: .regular, isRunningOutput: false, setting: mutedSetting, hasActiveTapEngine: false))
+        #expect(AudioMixerPolicy.shouldDisplayMixerRow(bundleIdentifier: "com.hnc.Discord", activationPolicy: .regular, isRunningOutput: false, setting: routedSetting, hasActiveTapEngine: false))
+        #expect(AudioMixerPolicy.shouldDisplayMixerRow(bundleIdentifier: "com.hnc.Discord", activationPolicy: .regular, isRunningOutput: false, setting: defaultSetting, hasActiveTapEngine: true))
+
+        // Pinned media apps stay visible even when idle
+        #expect(AudioMixerPolicy.shouldDisplayMixerRow(bundleIdentifier: "com.apple.Safari", activationPolicy: .regular, isRunningOutput: false, setting: AudioMixerPolicy.AppAudioSetting(bundleIdentifier: "com.apple.Safari"), hasActiveTapEngine: false))
+        #expect(AudioMixerPolicy.shouldDisplayMixerRow(bundleIdentifier: "com.spotify.client", activationPolicy: .regular, isRunningOutput: false, setting: AudioMixerPolicy.AppAudioSetting(bundleIdentifier: "com.spotify.client"), hasActiveTapEngine: false))
+        #expect(AudioMixerPolicy.shouldDisplayMixerRow(bundleIdentifier: "com.brave.Browser", activationPolicy: .regular, isRunningOutput: false, setting: AudioMixerPolicy.AppAudioSetting(bundleIdentifier: "com.brave.Browser"), hasActiveTapEngine: false))
+
+        // Third-party accessory app is hidden when idle+default, shown when active or customized
+        let accessoryDefault = AudioMixerPolicy.AppAudioSetting(bundleIdentifier: "com.example.MenuBarRadio")
+        let accessoryCustom = AudioMixerPolicy.AppAudioSetting(bundleIdentifier: "com.example.MenuBarRadio", volume: 0.4)
+        #expect(!AudioMixerPolicy.shouldDisplayMixerRow(bundleIdentifier: "com.example.MenuBarRadio", activationPolicy: .accessory, isRunningOutput: false, setting: accessoryDefault, hasActiveTapEngine: false))
+        #expect(AudioMixerPolicy.shouldDisplayMixerRow(bundleIdentifier: "com.example.MenuBarRadio", activationPolicy: .accessory, isRunningOutput: true, setting: accessoryDefault, hasActiveTapEngine: false))
+        #expect(AudioMixerPolicy.shouldDisplayMixerRow(bundleIdentifier: "com.example.MenuBarRadio", activationPolicy: .accessory, isRunningOutput: false, setting: accessoryCustom, hasActiveTapEngine: false))
     }
 
     @Test("Engine build tracker fences superseded async builds to prevent duplicate taps")

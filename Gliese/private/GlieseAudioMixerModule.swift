@@ -423,10 +423,18 @@ final class GlieseAudioMixerManager: ObservableObject {
 
     // MARK: - CoreAudio Discovery Helpers
 
+    private static let responsibilityPIDFunc: (@convention(c) (pid_t) -> pid_t)? = {
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else {
+            return nil
+        }
+        return unsafeBitCast(sym, to: (@convention(c) (pid_t) -> pid_t).self)
+    }()
+
     private struct DiscoveredAudioApp {
         let bundleID: String
         let displayName: String
         let icon: NSImage?
+        let activationPolicy: AudioMixerPolicy.AppActivationPolicyKind
         var pids: [Int32]
         var processObjectIDs: [AudioObjectID]
         var isRunningOutput: Bool
@@ -438,62 +446,78 @@ final class GlieseAudioMixerManager: ObservableObject {
             selector: kAudioHardwarePropertyProcessObjectList
         )
 
-        var nodes: [Int32: AudioMixerPolicy.ProcessNode] = [:]
-        var rawProcessEntries: [(objectID: AudioObjectID, pid: Int32, bundleID: String, isRunningOut: Bool)] = []
+        var grouped: [String: DiscoveredAudioApp] = [:]
 
         for objID in procObjects {
             guard let pid: Int32 = readScalar(objID, selector: kAudioProcessPropertyPID), pid > 0 else {
                 continue
             }
-            let ppid = parentPID(of: pid)
-            let bundleID = readCFString(objID, selector: kAudioProcessPropertyBundleID)
+            let respPID = responsiblePID(for: pid)
+            if AudioMixerPolicy.isSelfOrDescendant(
+                pid: pid,
+                selfPID: selfPID,
+                responsiblePID: respPID,
+                parentPID: { self.parentPID(of: $0) }
+            ) {
+                continue
+            }
+
+            let rawBundleID = readCFString(objID, selector: kAudioProcessPropertyBundleID)
                 ?? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
                 ?? ""
-            let isRunningOut: UInt32 = readScalar(objID, selector: kAudioProcessPropertyIsRunningOutput) ?? 0
-            nodes[pid] = AudioMixerPolicy.ProcessNode(
-                pid: pid,
-                ppid: ppid,
-                bundleIdentifier: bundleID.isEmpty ? nil : bundleID
-            )
-            rawProcessEntries.append((objID, pid, bundleID, isRunningOut != 0))
-        }
+            let isRunningOut = (readScalar(objID, selector: kAudioProcessPropertyIsRunningOutput) as UInt32? ?? 0) != 0
 
-        var grouped: [String: DiscoveredAudioApp] = [:]
+            let resolvedBundleID: String
+            let resolvedApp: NSRunningApplication?
+            let resolvedPolicy: AudioMixerPolicy.AppActivationPolicyKind
+            let resolvedBundlePath: String?
 
-        for entry in rawProcessEntries {
-            if AudioMixerPolicy.isSelfOrDescendant(pid: entry.pid, selfPID: selfPID, processTable: nodes) {
-                continue
-            }
-            let canonicalBundle = resolveResponsibleBundleID(pid: entry.pid, rawBundleID: entry.bundleID, nodes: nodes)
-            guard !canonicalBundle.isEmpty,
-                  canonicalBundle != AudioMixerPolicy.glieseBundleID,
-                  !canonicalBundle.hasPrefix("com.apple.coreaudio"),
-                  canonicalBundle != "com.apple.systemsoundserverd" else {
-                continue
-            }
-
-            let runningApp = NSRunningApplication.runningApplications(withBundleIdentifier: canonicalBundle).first
-                ?? NSRunningApplication(processIdentifier: entry.pid)
-            let name = runningApp?.localizedName ?? canonicalBundle.components(separatedBy: ".").last ?? canonicalBundle
-            let icon = runningApp?.icon
-
-            if var existing = grouped[canonicalBundle] {
-                if !existing.pids.contains(entry.pid) {
-                    existing.pids.append(entry.pid)
-                }
-                if !existing.processObjectIDs.contains(entry.objectID) {
-                    existing.processObjectIDs.append(entry.objectID)
-                }
-                existing.isRunningOutput = existing.isRunningOutput || entry.isRunningOut
-                grouped[canonicalBundle] = existing
+            if let owningApp = resolveOwningRegularApp(for: pid, responsiblePID: respPID, rawBundleID: rawBundleID) {
+                let ownerBundle = owningApp.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                resolvedBundleID = ownerBundle.isEmpty
+                    ? AudioMixerPolicy.canonicalAppBundleIdentifier(rawBundleID)
+                    : ownerBundle
+                resolvedApp = owningApp
+                resolvedPolicy = .regular
+                resolvedBundlePath = owningApp.bundleURL?.path
             } else {
-                grouped[canonicalBundle] = DiscoveredAudioApp(
-                    bundleID: canonicalBundle,
+                let runningApp = NSRunningApplication(processIdentifier: pid)
+                let fallbackBundle = rawBundleID.isEmpty ? (runningApp?.bundleIdentifier ?? "") : rawBundleID
+                resolvedBundleID = fallbackBundle.trimmingCharacters(in: .whitespacesAndNewlines)
+                resolvedApp = runningApp
+                resolvedPolicy = activationPolicyKind(for: runningApp)
+                resolvedBundlePath = runningApp?.bundleURL?.path
+            }
+
+            guard AudioMixerPolicy.isEligibleMixerSource(
+                bundleIdentifier: resolvedBundleID,
+                activationPolicy: resolvedPolicy,
+                bundlePath: resolvedBundlePath
+            ) else {
+                continue
+            }
+
+            let name = resolvedApp?.localizedName ?? resolvedBundleID.components(separatedBy: ".").last ?? resolvedBundleID
+            let icon = resolvedApp?.icon
+
+            if var existing = grouped[resolvedBundleID] {
+                if !existing.pids.contains(pid) {
+                    existing.pids.append(pid)
+                }
+                if !existing.processObjectIDs.contains(objID) {
+                    existing.processObjectIDs.append(objID)
+                }
+                existing.isRunningOutput = existing.isRunningOutput || isRunningOut
+                grouped[resolvedBundleID] = existing
+            } else {
+                grouped[resolvedBundleID] = DiscoveredAudioApp(
+                    bundleID: resolvedBundleID,
                     displayName: name,
                     icon: icon,
-                    pids: [entry.pid],
-                    processObjectIDs: [entry.objectID],
-                    isRunningOutput: entry.isRunningOut
+                    activationPolicy: resolvedPolicy,
+                    pids: [pid],
+                    processObjectIDs: [objID],
+                    isRunningOutput: isRunningOut
                 )
             }
         }
@@ -505,11 +529,13 @@ final class GlieseAudioMixerManager: ObservableObject {
             MediaControlPolicy.safariBundleID,
         ]
         for bundleID in pinnedMediaBundles where grouped[bundleID] == nil {
-            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
+            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .first(where: { $0.activationPolicy == .regular }) {
                 grouped[bundleID] = DiscoveredAudioApp(
                     bundleID: bundleID,
                     displayName: app.localizedName ?? bundleID,
                     icon: app.icon,
+                    activationPolicy: .regular,
                     pids: [app.processIdentifier],
                     processObjectIDs: [],
                     isRunningOutput: false
@@ -517,7 +543,28 @@ final class GlieseAudioMixerManager: ObservableObject {
             }
         }
 
-        return grouped.values.sorted { lhs, rhs in
+        var visibleApps: [DiscoveredAudioApp] = []
+        for var entry in grouped.values {
+            entry.pids.sort()
+            entry.processObjectIDs.sort()
+
+            let setting = settingsByBundle[entry.bundleID]
+                ?? AudioMixerPolicy.AppAudioSetting(bundleIdentifier: entry.bundleID)
+            let hasActiveEngine = activeEngines[entry.bundleID]?.isRunning == true
+
+            guard AudioMixerPolicy.shouldDisplayMixerRow(
+                bundleIdentifier: entry.bundleID,
+                activationPolicy: entry.activationPolicy,
+                isRunningOutput: entry.isRunningOutput,
+                setting: setting,
+                hasActiveTapEngine: hasActiveEngine
+            ) else {
+                continue
+            }
+            visibleApps.append(entry)
+        }
+
+        return visibleApps.sorted { lhs, rhs in
             if lhs.isRunningOutput != rhs.isRunningOutput {
                 return lhs.isRunningOutput && !rhs.isRunningOutput
             }
@@ -525,26 +572,60 @@ final class GlieseAudioMixerManager: ObservableObject {
         }
     }
 
-    private func resolveResponsibleBundleID(
-        pid: Int32,
-        rawBundleID: String,
-        nodes: [Int32: AudioMixerPolicy.ProcessNode]
-    ) -> String {
-        let normalized = MediaControlPolicy.normalizeBundleIdentifier(rawBundleID)
-        if normalized.hasSuffix(".helper") || normalized.contains(".Helper") {
-            if let parent = nodes[pid]?.ppid,
-               let parentApp = NSRunningApplication(processIdentifier: parent),
-               let parentBundle = parentApp.bundleIdentifier {
-                return MediaControlPolicy.normalizeBundleIdentifier(parentBundle)
-            }
-            if normalized.hasPrefix("com.brave.Browser") {
-                return MediaControlPolicy.braveBundleID
-            }
-            if normalized.hasPrefix("com.spotify.client") {
-                return MediaControlPolicy.spotifyBundleID
-            }
+    private func responsiblePID(for pid: Int32) -> Int32 {
+        guard pid > 0, let fn = Self.responsibilityPIDFunc else { return pid }
+        let resolved = fn(pid)
+        return resolved > 0 ? resolved : pid
+    }
+
+    private func resolveOwningRegularApp(
+        for pid: Int32,
+        responsiblePID respPID: Int32,
+        rawBundleID: String
+    ) -> NSRunningApplication? {
+        let isRegular: (Int32) -> Bool = { candidatePID in
+            NSRunningApplication(processIdentifier: candidatePID)?.activationPolicy == .regular
         }
-        return normalized
+
+        if let ownerPID = AudioMixerPolicy.owningRegularAppPID(
+            responsiblePID: respPID,
+            isRegularApp: isRegular,
+            parentPID: { self.parentPID(of: $0) }
+        ), let ownerApp = NSRunningApplication(processIdentifier: ownerPID) {
+            return ownerApp
+        }
+
+        if respPID != pid,
+           let ownerPID = AudioMixerPolicy.owningRegularAppPID(
+               responsiblePID: pid,
+               isRegularApp: isRegular,
+               parentPID: { self.parentPID(of: $0) }
+           ), let ownerApp = NSRunningApplication(processIdentifier: ownerPID) {
+            return ownerApp
+        }
+
+        let canonicalFallback = AudioMixerPolicy.canonicalAppBundleIdentifier(rawBundleID)
+        if !canonicalFallback.isEmpty,
+           let runningRegular = NSRunningApplication.runningApplications(withBundleIdentifier: canonicalFallback)
+               .first(where: { $0.activationPolicy == .regular }) {
+            return runningRegular
+        }
+
+        return nil
+    }
+
+    private func activationPolicyKind(for app: NSRunningApplication?) -> AudioMixerPolicy.AppActivationPolicyKind {
+        guard let app else { return .none }
+        switch app.activationPolicy {
+        case .regular:
+            return .regular
+        case .accessory:
+            return .accessory
+        case .prohibited:
+            return .prohibited
+        @unknown default:
+            return .none
+        }
     }
 
     private func parentPID(of pid: Int32) -> Int32 {

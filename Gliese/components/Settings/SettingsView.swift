@@ -422,10 +422,16 @@ struct HUD: View {
     @EnvironmentObject var vm: BoringViewModel
     @Default(.inlineHUD) var inlineHUD
     @Default(.enableGradient) var enableGradient
+    @Default(.hudColorMode) var hudColorMode
+    @Default(.hudCustomColorData) var hudCustomColorData
+    @Default(.systemEventIndicatorShadow) var systemEventIndicatorShadow
     @Default(.optionKeyAction) var optionKeyAction
     @Default(.hudReplacement) var hudReplacement
     @ObservedObject var coordinator = BoringViewCoordinator.shared
+    @ObservedObject var musicManager = MusicManager.shared
     @State private var accessibilityAuthorized = false
+    @State private var customHUDColor: Color = Color(nsColor: HUDProgressAppearance.defaultCustomColor)
+    @State private var previewValue: CGFloat = 0.7
     
     var body: some View {
         Form {
@@ -468,6 +474,37 @@ struct HUD: View {
             }
             
             Section {
+                HStack {
+                    Spacer()
+                    HStack(spacing: 10) {
+                        Image(systemName: previewSpeakerSymbol(previewValue))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.white)
+                            .frame(width: 18, alignment: .center)
+
+                        DraggableProgressBar(value: $previewValue)
+                            .frame(width: 130)
+
+                        Text("\(Int(round(previewValue * 100)))%")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .monospacedDigit()
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(
+                        Capsule()
+                            .fill(Color.black)
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                            )
+                    )
+                    Spacer()
+                }
+                .padding(.vertical, 4)
+
                 Picker("Option key behaviour", selection: $optionKeyAction) {
                     ForEach(OptionKeyAction.allCases) { opt in
                         Text(opt.rawValue).tag(opt)
@@ -475,16 +512,70 @@ struct HUD: View {
                 }
                 
                 Picker("Progress bar style", selection: $enableGradient) {
-                    Text("Hierarchical")
+                    Text("Solid")
                         .tag(false)
                     Text("Gradient")
                         .tag(true)
                 }
+
+                Picker("Progress bar color", selection: $hudColorMode) {
+                    ForEach(HUDColorMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .onChange(of: hudColorMode) { _, newMode in
+                    Defaults[.systemEventIndicatorUseAccent] = (newMode == .accent)
+                    if newMode == .custom && Defaults[.hudCustomColorData] == nil {
+                        saveHUDCustomColor(customHUDColor)
+                    } else if newMode == .albumArt && musicManager.albumArt !== defaultImage {
+                        musicManager.calculateAverageColor()
+                    }
+                }
+
+                if hudColorMode == .custom {
+                    HStack(spacing: 10) {
+                        ForEach(HUDColorPreset.allCases) { preset in
+                            AccentCircleButton(
+                                isSelected: HUDProgressAppearance.colorsMatch(
+                                    NSColor(customHUDColor),
+                                    preset.nsColor
+                                ),
+                                color: preset.color,
+                                helpText: preset.rawValue
+                            ) {
+                                customHUDColor = preset.color
+                                saveHUDCustomColor(preset.color)
+                            }
+                            .accessibilityLabel(preset.rawValue)
+                        }
+
+                        Spacer()
+
+                        ColorPicker(selection: Binding(
+                            get: { customHUDColor },
+                            set: { newColor in
+                                customHUDColor = newColor
+                                saveHUDCustomColor(newColor)
+                            }
+                        ), supportsOpacity: false) {
+                            ZStack {
+                                Circle()
+                                    .fill(customHUDColor)
+                                    .frame(width: 32, height: 32)
+                                Circle()
+                                    .strokeBorder(Color.primary.opacity(0.15), lineWidth: 1)
+                                    .frame(width: 32, height: 32)
+                            }
+                        }
+                        .labelsHidden()
+                        .help("Choose a custom HUD color")
+                        .accessibilityLabel("Custom HUD color")
+                    }
+                    .padding(.vertical, 2)
+                }
+
                 Defaults.Toggle(key: .systemEventIndicatorShadow) {
                     Text("Enable glowing effect")
-                }
-                Defaults.Toggle(key: .systemEventIndicatorUseAccent) {
-                    Text("Tint progress bar with accent color")
                 }
             } header: {
                 Text("General")
@@ -514,14 +605,6 @@ struct HUD: View {
                     Text("Inline")
                         .tag(true)
                 }
-                .onChange(of: Defaults[.inlineHUD]) {
-                    if Defaults[.inlineHUD] {
-                        withAnimation {
-                            Defaults[.systemEventIndicatorShadow] = false
-                            Defaults[.enableGradient] = false
-                        }
-                    }
-                }
                 
                 Defaults.Toggle(key: .showClosedNotchHUDPercentage) {
                     Text("Show percentage")
@@ -537,6 +620,11 @@ struct HUD: View {
             accessibilityAuthorized = await XPCHelperClient.shared.isAccessibilityAuthorized()
         }
         .onAppear {
+            migrateLegacyHUDColorModeIfNeeded()
+            customHUDColor = Color(nsColor: HUDProgressAppearance.decodedCustomColor(from: hudCustomColorData))
+            if hudColorMode == .albumArt && musicManager.albumArt !== defaultImage {
+                musicManager.calculateAverageColor()
+            }
             XPCHelperClient.shared.startMonitoringAccessibilityAuthorization(every: 1.0)
         }
         .onDisappear {
@@ -546,6 +634,32 @@ struct HUD: View {
             if let granted = notification.userInfo?["granted"] as? Bool {
                 accessibilityAuthorized = granted
             }
+        }
+    }
+
+    private func migrateLegacyHUDColorModeIfNeeded() {
+        let hasExplicitMode = UserDefaults.standard.object(forKey: Defaults.Keys.hudColorMode.name) != nil
+        if !hasExplicitMode && Defaults[.systemEventIndicatorUseAccent] {
+            Defaults[.hudColorMode] = .accent
+        }
+    }
+
+    private func saveHUDCustomColor(_ color: Color) {
+        if let data = HUDProgressAppearance.encodeCustomColor(color) {
+            Defaults[.hudCustomColorData] = data
+        }
+    }
+
+    private func previewSpeakerSymbol(_ value: CGFloat) -> String {
+        switch value {
+        case 0:
+            return "speaker.slash.fill"
+        case 0...0.33:
+            return "speaker.wave.1.fill"
+        case 0.33...0.75:
+            return "speaker.wave.2.fill"
+        default:
+            return "speaker.wave.3.fill"
         }
     }
 }
@@ -1148,6 +1262,8 @@ struct Appearance: View {
     @Default(.useMusicVisualizer) var useMusicVisualizer
     @Default(.customVisualizers) var customVisualizers
     @Default(.selectedVisualizer) var selectedVisualizer
+    @Default(.showNotHumanFace) var showNotHumanFace
+    @Default(.inactiveNotchStyle) var inactiveNotchStyle
 
     let icons: [String] = ["logo2"]
     @State private var selectedIcon: String = "logo2"
@@ -1362,8 +1478,49 @@ struct Appearance: View {
 
             Section {
                 Defaults.Toggle(key: .showNotHumanFace) {
-                    Text("Show face animation while inactive")
+                    Text("Show idle animation while inactive")
                 }
+
+                Picker("Idle animation style", selection: $inactiveNotchStyle) {
+                    ForEach(InactiveNotchStyle.allCases) { style in
+                        Text(style.displayName).tag(style)
+                    }
+                }
+                .disabled(!showNotHumanFace)
+
+                HStack(spacing: 12) {
+                    HStack(spacing: 10) {
+                        MinimalFaceFeatures(
+                            height: 24,
+                            width: 38,
+                            styleOverride: inactiveNotchStyle
+                        )
+                        Text(inactiveNotchStyle.displayName)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.9))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(Color.black)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                    )
+
+                    Text(
+                        inactiveNotchStyle == .minimalFace
+                            ? "Calm companion face with occasional natural blinks"
+                            : "Minimal exoplanet orbiting a central star"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 2)
+                .opacity(showNotHumanFace ? 1.0 : 0.45)
             } header: {
                 HStack {
                     Text("Additional features")
@@ -1661,6 +1818,7 @@ struct AccentCircleButton: View {
     let color: Color
     var isSystemDefault: Bool = false
     var isMulticolor: Bool = false
+    var helpText: String? = nil
     let action: () -> Void
     
     var body: some View {
@@ -1688,7 +1846,7 @@ struct AccentCircleButton: View {
             }
         }
         .buttonStyle(.plain)
-        .help(isSystemDefault ? "Use your macOS system accent color" : "")
+        .help(helpText ?? (isSystemDefault ? "Use your macOS system accent color" : ""))
     }
 }
 

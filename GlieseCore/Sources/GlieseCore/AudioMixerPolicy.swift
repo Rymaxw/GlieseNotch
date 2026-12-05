@@ -116,6 +116,24 @@ public enum AudioMixerPolicy {
         return false
     }
 
+    public static func isSelfOrDescendant(
+        pid: Int32,
+        selfPID: Int32,
+        responsiblePID: Int32? = nil,
+        maxDepth: Int = maxParentSearchDepth,
+        parentPID: (Int32) -> Int32
+    ) -> Bool {
+        if pid == selfPID || responsiblePID == selfPID { return true }
+        var current = pid
+        guard maxDepth > 0 else { return false }
+        for _ in 0..<maxDepth {
+            current = parentPID(current)
+            guard current > 1 else { break }
+            if current == selfPID { return true }
+        }
+        return false
+    }
+
     public struct EngineTokenFence: Sendable {
         private var tracker = AudioEngineBuildTracker()
 
@@ -136,6 +154,8 @@ public enum AudioMixerPolicy {
 
     /// Apps whose voice-processing / echo-cancellation pipeline breaks if their output is re-rendered
     /// while they are actively capturing microphone input.
+    /// Note: `com.hnc.Discord` is intentionally omitted because users rely on the per-app mixer
+    /// to lower Discord's volume during voice calls.
     public static let echoCancelledCallBundleIdentifiers: Set<String> = [
         "com.apple.FaceTime",
         "com.apple.TelephonyUtilities",
@@ -143,9 +163,142 @@ public enum AudioMixerPolicy {
         "com.microsoft.teams",
         "com.microsoft.teams2",
         "com.tinyspeck.slackmacgap",
-        "com.hnc.Discord",
         "com.webex.meetingmanager",
     ]
+
+    public static let webKitHelperBundleIdentifiers: Set<String> = [
+        "com.apple.WebKit.GPU",
+        "com.apple.WebKit.WebContent",
+        "com.apple.WebKit.Networking",
+    ]
+
+    public static let pinnedMediaBundleIdentifiers: Set<String> = [
+        MediaControlPolicy.spotifyBundleID,
+        MediaControlPolicy.braveBundleID,
+        MediaControlPolicy.safariBundleID,
+    ]
+
+    public static let excludedSystemDaemonIdentifiers: Set<String> = [
+        "systemsoundserverd",
+        "coreaudiod",
+        "com.apple.systemsoundserverd",
+        "com.apple.coreaudio",
+        "com.apple.audio.coreaudiod",
+        "com.apple.audiomxd",
+        "com.apple.mediaremoted",
+        "com.apple.avconferenced",
+        "com.apple.universalaccessd",
+        "com.apple.controlcenter",
+        "com.apple.systemuiserver",
+    ]
+
+    public enum AppActivationPolicyKind: Equatable, Sendable {
+        case regular
+        case accessory
+        case prohibited
+        case none
+    }
+
+    /// Maps WebKit and `.helper`/`.Helper` subprocess bundle IDs back to their owning root app bundle ID.
+    public static func canonicalAppBundleIdentifier(_ rawBundleIdentifier: String?) -> String {
+        guard let rawBundleIdentifier else { return "" }
+        let trimmed = rawBundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+
+        if webKitHelperBundleIdentifiers.contains(trimmed) {
+            return MediaControlPolicy.safariBundleID
+        }
+
+        let segments = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+        guard segments.count >= 2 else { return trimmed }
+
+        for idx in 1..<segments.count {
+            let lower = segments[idx].lowercased()
+            if lower == "helper"
+                || lower.hasPrefix("helper ")
+                || lower.hasPrefix("helper(")
+                || lower.hasPrefix("helper-")
+                || lower.hasPrefix("helper_") {
+                return segments[0..<idx].joined(separator: ".")
+            }
+        }
+        return trimmed
+    }
+
+    public static func isHelperBundleIdentifier(_ bundleIdentifier: String?) -> Bool {
+        guard let bundleIdentifier else { return false }
+        let trimmed = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if canonicalAppBundleIdentifier(trimmed) != trimmed {
+            return true
+        }
+        let lower = trimmed.lowercased()
+        return lower.hasSuffix(".xpc") || lower.hasSuffix(".appex")
+    }
+
+    /// True when `bundlePath` is a top-level `.app` bundle (not an embedded helper inside `.app/Contents/`).
+    public static func isStandaloneAppBundlePath(_ bundlePath: String?) -> Bool {
+        guard let bundlePath, !bundlePath.isEmpty else { return false }
+        let normalized = bundlePath.hasSuffix("/") ? String(bundlePath.dropLast()) : bundlePath
+        let lower = normalized.lowercased()
+        guard lower.hasSuffix(".app") else { return false }
+        if lower.contains(".app/contents/") { return false }
+        return true
+    }
+
+    /// Determines whether a resolved CoreAudio process source is eligible to appear in the per-app mixer.
+    /// Rejects Gliese itself, system daemons, `.prohibited` background processes, non-`.regular` `com.apple.*`
+    /// agents, and orphan helper bundles. Allows `.regular` apps and third-party standalone `.accessory` `.app` bundles.
+    public static func isEligibleMixerSource(
+        bundleIdentifier: String?,
+        activationPolicy: AppActivationPolicyKind,
+        bundlePath: String? = nil,
+        ownBundleIdentifier: String = glieseBundleIdentifier
+    ) -> Bool {
+        guard let bundleIdentifier else { return false }
+        let trimmed = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+
+        if lower == ownBundleIdentifier.lowercased() { return false }
+        if lower.hasPrefix("com.apple.coreaudio") || excludedSystemDaemonIdentifiers.contains(lower) {
+            return false
+        }
+
+        switch activationPolicy {
+        case .regular:
+            return true
+        case .accessory:
+            if lower.hasPrefix("com.apple.") { return false }
+            if isHelperBundleIdentifier(trimmed) { return false }
+            return isStandaloneAppBundlePath(bundlePath)
+        case .prohibited, .none:
+            return false
+        }
+    }
+
+    public static func hasCustomSetting(_ setting: AppAudioSetting) -> Bool {
+        !isUnity(volume: setting.volume, isMuted: setting.isMuted)
+            || (setting.selectedDeviceUID?.isEmpty == false)
+    }
+
+    /// Determines whether a grouped eligible app row should be displayed in the mixer UI.
+    public static func shouldDisplayMixerRow(
+        bundleIdentifier: String,
+        activationPolicy: AppActivationPolicyKind,
+        isRunningOutput: Bool,
+        setting: AppAudioSetting,
+        hasActiveTapEngine: Bool,
+        pinnedBundleIdentifiers: Set<String> = pinnedMediaBundleIdentifiers
+    ) -> Bool {
+        if isRunningOutput || hasCustomSetting(setting) || hasActiveTapEngine {
+            return true
+        }
+        if activationPolicy == .regular && pinnedBundleIdentifiers.contains(bundleIdentifier) {
+            return true
+        }
+        return false
+    }
 
     /// Clamps a user or persisted volume into `0.0...1.0`. Non-finite values default to `1.0` (unity).
     public static func clampVolume(_ volume: Double) -> Double {

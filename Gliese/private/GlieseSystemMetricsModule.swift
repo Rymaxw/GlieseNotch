@@ -2,7 +2,6 @@ import Combine
 import Darwin
 import Foundation
 import GlieseCore
-import IOKit.ps
 import SwiftUI
 
 @MainActor
@@ -12,7 +11,6 @@ final class GlieseSystemMetricsManager: ObservableObject {
     @Published private(set) var cpuState: CPUMetricState = .collecting
     @Published private(set) var memorySnapshot: MemoryMetricSnapshot?
     @Published private(set) var storageSnapshot: StorageMetricSnapshot?
-    @Published private(set) var batterySnapshot: BatteryMetricSnapshot?
 
     private var cpuMeter = CPUMeter()
     private var sampleTimer: Timer?
@@ -51,7 +49,6 @@ final class GlieseSystemMetricsManager: ObservableObject {
         sampleCPUOnly()
         memorySnapshot = readMemorySnapshot()
         storageSnapshot = readStorageSnapshot()
-        batterySnapshot = readBatterySnapshot()
     }
 
     private func sampleCPUOnly() {
@@ -62,7 +59,7 @@ final class GlieseSystemMetricsManager: ObservableObject {
         }
     }
 
-    // MARK: - Mach / BSD / IOKit Readers (Read-Only)
+    // MARK: - Mach / BSD Readers (Read-Only)
 
     private func readCPUTickSample() -> CPUTickSample? {
         var numCPUs: natural_t = 0
@@ -163,41 +160,6 @@ final class GlieseSystemMetricsManager: ObservableObject {
             availableBytes: UInt64(max(0, available))
         )
     }
-
-    private func readBatterySnapshot() -> BatteryMetricSnapshot {
-        guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let list = IOPSCopyPowerSourcesList(snapshot)?.takeRetainedValue() as? [CFTypeRef],
-              let first = list.first,
-              let desc = IOPSGetPowerSourceDescription(snapshot, first)?.takeUnretainedValue() as? [String: Any] else {
-            return SystemMetricsCalculator.computeBattery(
-                hasBattery: false,
-                currentCapacity: nil,
-                maxCapacity: nil,
-                isCharging: false,
-                isPluggedIn: true,
-                timeToEmptyMinutes: nil,
-                timeToFullMinutes: nil
-            )
-        }
-
-        let currentCap = desc[kIOPSCurrentCapacityKey as String] as? Int
-        let maxCap = desc[kIOPSMaxCapacityKey as String] as? Int
-        let isCharging = (desc[kIOPSIsChargingKey as String] as? Bool) ?? false
-        let powerSourceState = (desc[kIOPSPowerSourceStateKey as String] as? String) ?? ""
-        let isPluggedIn = (powerSourceState == kIOPSACPowerValue)
-        let timeToEmpty = desc[kIOPSTimeToEmptyKey as String] as? Int
-        let timeToFull = desc[kIOPSTimeToFullChargeKey as String] as? Int
-
-        return SystemMetricsCalculator.computeBattery(
-            hasBattery: true,
-            currentCapacity: currentCap,
-            maxCapacity: maxCap,
-            isCharging: isCharging,
-            isPluggedIn: isPluggedIn,
-            timeToEmptyMinutes: timeToEmpty,
-            timeToFullMinutes: timeToFull
-        )
-    }
 }
 
 // MARK: - Notch Read-Only System Telemetry View
@@ -206,11 +168,10 @@ struct GlieseSystemView: View {
     @ObservedObject var metrics = GlieseSystemMetricsManager.shared
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             cpuCard
             memoryCard
             storageCard
-            batteryCard
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -229,10 +190,12 @@ struct GlieseSystemView: View {
             case .collecting:
                 Text("Sampling…")
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(.white.opacity(0.8))
                 Text("Delta tick window")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             case .available(let total, let user, let sys):
                 Text(String(format: "%.1f%%", total))
                     .font(.system(size: 16, weight: .bold, design: .monospaced))
@@ -240,12 +203,14 @@ struct GlieseSystemView: View {
                 ProgressView(value: min(max(total, 0), 100), total: 100)
                     .controlSize(.small)
                 Text(String(format: "U %.0f%% · S %.0f%%", user, sys))
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             case .unavailable:
                 Text("N/A")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.5))
+                    .foregroundStyle(.white.opacity(0.65))
             }
         }
     }
@@ -259,12 +224,14 @@ struct GlieseSystemView: View {
                 ProgressView(value: min(max(mem.usagePercent, 0), 100), total: 100)
                     .controlSize(.small)
                 Text("\(formatGiB(mem.usedBytes)) / \(formatGiB(mem.totalBytes))")
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             } else {
                 Text("N/A")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.5))
+                    .foregroundStyle(.white.opacity(0.65))
             }
         }
     }
@@ -278,38 +245,14 @@ struct GlieseSystemView: View {
                 ProgressView(value: min(max(disk.usagePercent, 0), 100), total: 100)
                     .controlSize(.small)
                 Text("\(formatGB(disk.availableBytes)) free")
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.55))
-            } else {
-                Text("N/A")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.5))
-            }
-        }
-    }
-
-    private var batteryCard: some View {
-        metricCard(title: "Power", icon: "bolt.batteryblock") {
-            if let bat = metrics.batterySnapshot {
-                if let pct = bat.percentage {
-                    Text("\(pct)%")
-                        .font(.system(size: 16, weight: .bold, design: .monospaced))
-                        .foregroundStyle(bat.isCharging ? .green : .white)
-                    ProgressView(value: Double(min(max(pct, 0), 100)), total: 100)
-                        .controlSize(.small)
-                } else {
-                    Text("AC Power")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                Text(bat.statusLabel)
-                    .font(.system(size: 9))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.68))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             } else {
                 Text("N/A")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.5))
+                    .foregroundStyle(.white.opacity(0.65))
             }
         }
     }
@@ -323,15 +266,15 @@ struct GlieseSystemView: View {
             HStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.65))
+                    .foregroundStyle(.white.opacity(0.7))
                 Text(title)
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(.white.opacity(0.8))
             }
             Spacer(minLength: 0)
             content()
         }
-        .padding(9)
+        .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 11, style: .continuous)

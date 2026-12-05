@@ -68,6 +68,25 @@ enum OptionKeyAction: String, CaseIterable, Identifiable, Defaults.Serializable 
     var id: String { self.rawValue }
 }
 
+// Color modes for HUD progress bars
+enum HUDColorMode: String, CaseIterable, Identifiable, Defaults.Serializable {
+    case white = "White"
+    case accent = "App Accent"
+    case albumArt = "Album Art"
+    case custom = "Custom"
+
+    var id: String { self.rawValue }
+}
+
+// Visual styles for the inactive notch animation
+enum InactiveNotchStyle: String, CaseIterable, Identifiable, Defaults.Serializable {
+    case minimalFace = "Minimal Face"
+    case glieseOrbital = "Gliese Orbital"
+
+    var id: String { self.rawValue }
+    var displayName: String { self.rawValue }
+}
+
 extension Defaults.Keys {
     // MARK: General
     static let menubarIcon = Key<Bool>("menubarIcon", default: true)
@@ -105,6 +124,7 @@ extension Defaults.Keys {
     static let cornerRadiusScaling = Key<Bool>("cornerRadiusScaling", default: true)
 
     static let showNotHumanFace = Key<Bool>("showNotHumanFace", default: false)
+    static let inactiveNotchStyle = Key<InactiveNotchStyle>("inactiveNotchStyle", default: .minimalFace)
     static let tileShowLabels = Key<Bool>("tileShowLabels", default: false)
     static let showCalendar = Key<Bool>("showCalendar", default: false)
     static let hideCompletedReminders = Key<Bool>("hideCompletedReminders", default: true)
@@ -150,6 +170,8 @@ extension Defaults.Keys {
     static let enableGradient = Key<Bool>("enableGradient", default: false)
     static let systemEventIndicatorShadow = Key<Bool>("systemEventIndicatorShadow", default: false)
     static let systemEventIndicatorUseAccent = Key<Bool>("systemEventIndicatorUseAccent", default: false)
+    static let hudColorMode = Key<HUDColorMode>("hudColorMode", default: .white)
+    static let hudCustomColorData = Key<Data?>("hudCustomColorData", default: nil)
     static let showOpenNotchHUD = Key<Bool>("showOpenNotchHUD", default: true)
     static let showOpenNotchHUDPercentage = Key<Bool>("showOpenNotchHUDPercentage", default: true)
     static let showClosedNotchHUDPercentage = Key<Bool>("showClosedNotchHUDPercentage", default: false)

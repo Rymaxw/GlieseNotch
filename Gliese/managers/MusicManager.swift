@@ -242,7 +242,7 @@ class MusicManager: ObservableObject {
             if let artwork = state.artwork, let immediateImage = NSImage(data: artwork) {
                 self.usingAppIconForArtwork = false
                 self.albumArt = immediateImage
-                if Defaults[.coloredSpectrogram] || Defaults[.playerColorTinting] {
+                if Defaults[.coloredSpectrogram] || Defaults[.playerColorTinting] || Defaults[.hudColorMode] == .albumArt {
                     self.calculateAverageColor()
                 }
             } else if trackChanged {
@@ -585,7 +585,7 @@ class MusicManager: ObservableObject {
         workItem?.cancel()
         withAnimation(.smooth) {
             self.albumArt = newAlbumArt
-            if Defaults[.coloredSpectrogram] {
+            if Defaults[.coloredSpectrogram] || Defaults[.hudColorMode] == .albumArt {
                 self.calculateAverageColor()
             }
         }
