@@ -1,10 +1,3 @@
-    //
-    //  ProgressIndicator.swift
-    //  Gliese
-    //
-    //  Gliese Team
-    //
-
 import Foundation
 import SwiftUI
 
@@ -23,7 +16,6 @@ struct CircularProgressView: View {
                 .trim(from: 0, to: progress)
                 .stroke(
                     color,
-                    // 1
                     style: StrokeStyle(
                         lineWidth: 6,
                         lineCap: .round
@@ -40,7 +32,6 @@ enum ProgressIndicatorType {
 }
 
 
-    // based on type .circle or .text
 struct ProgressIndicator: View {
     var type: ProgressIndicatorType
     var progress: Double

@@ -1,10 +1,3 @@
-//
-//  Color+AccentColor.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 import Defaults
 
@@ -18,7 +11,6 @@ extension Color {
         return .accentColor
     }
     
-    /// Returns a darker version of the accent color suitable for backgrounds
     static var effectiveAccentBackground: Color {
         if Defaults[.useCustomAccentColor],
            let colorData = Defaults[.customAccentColorData],
@@ -39,7 +31,6 @@ extension NSColor {
         return NSColor.controlAccentColor
     }
     
-    /// Returns a darker version of the accent color as NSColor suitable for backgrounds
     static var effectiveAccentBackground: NSColor {
         if Defaults[.useCustomAccentColor],
            let colorData = Defaults[.customAccentColorData],

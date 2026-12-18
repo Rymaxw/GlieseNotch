@@ -86,12 +86,16 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
         }
     }
 
-    func ingestPlaybackState(_ state: PlaybackState, isSystemNowPlaying: Bool = true) {
+    func ingestPlaybackState(
+        _ state: PlaybackState,
+        isSystemNowPlaying: Bool = true,
+        resolvedRunningApp: NSRunningApplication?? = nil
+    ) {
         let normalizedBundle = MediaControlPolicy.normalizeBundleIdentifier(state.bundleIdentifier)
-        let runningApp = NSRunningApplication.runningApplications(withBundleIdentifier: normalizedBundle).first
+        let runningApp = resolvedRunningApp ?? NSRunningApplication.runningApplications(withBundleIdentifier: normalizedBundle).first
         let pid = runningApp?.processIdentifier ?? 0
         if isSystemNowPlaying {
-            if pid > 0 {
+            if pid > 0 && systemNowPlayingPID != pid {
                 systemNowPlayingPID = pid
             }
             if !normalizedBundle.isEmpty {
@@ -135,27 +139,34 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
         } else if !cleanTitle.isEmpty {
             sourceCoordinator.handle(.metadataUpdate(sourceID))
         }
-        selectionSnapshot = sourceCoordinator.snapshot()
+        let newSnapshot = sourceCoordinator.snapshot()
+        if selectionSnapshot != newSnapshot {
+            selectionSnapshot = newSnapshot
+        }
     }
 
     func refreshRunningSources() {
+        var spotifyIsRunning = false
         for provider in SourceProvider.allCases {
             let bundleID = bundleIdentifier(for: provider)
             let runningApp = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
             let isRunning = runningApp != nil
+            if provider == .spotify {
+                spotifyIsRunning = isRunning
+            }
             let pid = runningApp?.processIdentifier ?? 0
             let sourceID = SourceID(provider: provider)
 
             if var existing = sources[provider] {
                 let wasRunning = existing.isRunning
-                existing.isRunning = isRunning
-                if pid > 0 {
-                    existing.pid = pid
+                let nextPID = pid > 0 ? pid : existing.pid
+                let nextIsPlaying = isRunning ? existing.isPlaying : false
+                if existing.isRunning != isRunning || existing.pid != nextPID || existing.isPlaying != nextIsPlaying {
+                    existing.isRunning = isRunning
+                    existing.pid = nextPID
+                    existing.isPlaying = nextIsPlaying
+                    sources[provider] = existing
                 }
-                if !isRunning {
-                    existing.isPlaying = false
-                }
-                sources[provider] = existing
                 if wasRunning && !isRunning {
                     sourceCoordinator.handle(.stopped(sourceID))
                 }
@@ -179,9 +190,12 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
                 )
             }
         }
-        selectionSnapshot = sourceCoordinator.snapshot()
+        let newSnapshot = sourceCoordinator.snapshot()
+        if selectionSnapshot != newSnapshot {
+            selectionSnapshot = newSnapshot
+        }
 
-        if NSRunningApplication.runningApplications(withBundleIdentifier: MediaControlPolicy.spotifyBundleID).first != nil {
+        if spotifyIsRunning {
             Task {
                 await pollSpotifyIfAuthorized()
             }
@@ -222,7 +236,7 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
 
         switch decision {
         case .mediaRemotePlayerPath:
-            return false // Let MusicManager's active NowPlayingController handle system Now Playing directly
+            return false
         case .appleEventPlayer:
             let ok = await executeSpotifyAppleEvent(command: command)
             if !ok {
@@ -248,8 +262,6 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
             return true
         }
     }
-
-    // MARK: - Private Helpers
 
     private func setupObservers() {
         spotifyObserver = DistributedNotificationCenter.default().addObserver(
@@ -280,7 +292,10 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
         let stateStr = (userInfo["Player State"] as? String) ?? ""
         if stateStr == "Stopped" {
             sourceCoordinator.handle(.stopped(SourceID(provider: .spotify)))
-            selectionSnapshot = sourceCoordinator.snapshot()
+            let newSnapshot = sourceCoordinator.snapshot()
+            if selectionSnapshot != newSnapshot {
+                selectionSnapshot = newSnapshot
+            }
             return
         }
 
@@ -302,12 +317,13 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
         state.playbackRate = isPlaying ? 1.0 : 0.0
         state.lastUpdated = Date()
 
-        let spotifyPID = NSRunningApplication.runningApplications(
+        let spotifyApp = NSRunningApplication.runningApplications(
             withBundleIdentifier: MediaControlPolicy.spotifyBundleID
-        ).first?.processIdentifier
+        ).first
+        let spotifyPID = spotifyApp?.processIdentifier
 
         let isSystem = (spotifyPID != nil && spotifyPID == systemNowPlayingPID) || systemNowPlayingPID == nil
-        ingestPlaybackState(state, isSystemNowPlaying: isSystem)
+        ingestPlaybackState(state, isSystemNowPlaying: isSystem, resolvedRunningApp: .some(spotifyApp))
         if shouldPushSpotifyToMusicManager(title: title, artist: artist, isPlaying: isPlaying, isSystem: isSystem, isPoll: false) {
             applySelectedSourceToMusicManager()
         }
@@ -369,14 +385,35 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
         state.playbackRate = isPlaying ? 1.0 : 0.0
         state.lastUpdated = Date()
 
-        let spotifyPID = NSRunningApplication.runningApplications(
+        let spotifyApp = NSRunningApplication.runningApplications(
             withBundleIdentifier: MediaControlPolicy.spotifyBundleID
-        ).first?.processIdentifier
+        ).first
+        let spotifyPID = spotifyApp?.processIdentifier
         let isSystem = (spotifyPID != nil && spotifyPID == systemNowPlayingPID)
-        ingestPlaybackState(state, isSystemNowPlaying: isSystem)
+        ingestPlaybackState(state, isSystemNowPlaying: isSystem, resolvedRunningApp: .some(spotifyApp))
         if shouldPushSpotifyToMusicManager(title: title, artist: artist, isPlaying: isPlaying, isSystem: isSystem, isPoll: true) {
             applySelectedSourceToMusicManager()
         }
+    }
+
+    private var isAnotherSystemSourceActivelyPlaying: Bool {
+        guard systemNowPlayingIsPlaying, let activeBundle = systemNowPlayingBundleID else {
+            return false
+        }
+        return activeBundle != MediaControlPolicy.spotifyBundleID
+    }
+
+    private func isRedundantPollOfActiveNowPlayingSpotify(
+        title: String,
+        artist: String,
+        isPlaying: Bool
+    ) -> Bool {
+        !MusicManager.shared.isNowPlayingDeprecated
+            && Defaults[.mediaController] == .nowPlaying
+            && MusicManager.shared.bundleIdentifier == MediaControlPolicy.spotifyBundleID
+            && MusicManager.shared.songTitle == title
+            && MusicManager.shared.artistName == artist
+            && MusicManager.shared.isPlaying == isPlaying
     }
 
     private func shouldPushSpotifyToMusicManager(
@@ -390,27 +427,10 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
             return target.provider == .spotify
         }
         guard selectedProvider == .spotify else { return false }
-
-        // Never let background Spotify polling overwrite another actively playing source
-        // (e.g., Brave/Safari YouTube Music, Chrome, Arc, Pear Desktop, Apple Music).
-        if systemNowPlayingIsPlaying,
-           let activeBundle = systemNowPlayingBundleID,
-           activeBundle != MediaControlPolicy.spotifyBundleID {
+        if isAnotherSystemSourceActivelyPlaying { return false }
+        if isPoll && isSystem && isRedundantPollOfActiveNowPlayingSpotify(title: title, artist: artist, isPlaying: isPlaying) {
             return false
         }
-
-        // When NowPlayingController is already streaming Spotify directly, skip redundant 2.5s AppleScript
-        // re-pushes that would race MediaRemote's microsecond clock and duration precision.
-        if isPoll && isSystem
-            && !MusicManager.shared.isNowPlayingDeprecated
-            && Defaults[.mediaController] == .nowPlaying
-            && MusicManager.shared.bundleIdentifier == MediaControlPolicy.spotifyBundleID
-            && MusicManager.shared.songTitle == title
-            && MusicManager.shared.artistName == artist
-            && MusicManager.shared.isPlaying == isPlaying {
-            return false
-        }
-
         return true
     }
 

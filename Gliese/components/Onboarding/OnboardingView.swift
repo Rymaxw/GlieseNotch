@@ -1,10 +1,3 @@
-//
-//  OnboardingView.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 import AVFoundation
 
@@ -141,8 +134,6 @@ struct OnboardingView: View {
         }
         .frame(width: 400, height: 600)
     }
-
-    // MARK: - Permission Request Logic
 
     func requestCameraPermission() async {
         await AVCaptureDevice.requestAccess(for: .video)

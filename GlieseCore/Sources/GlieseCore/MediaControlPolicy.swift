@@ -12,7 +12,7 @@ public enum MediaControlPolicy {
     public static let webKitGPUBundleID = "com.apple.WebKit.GPU"
     public static let webKitWebContentBundleID = "com.apple.WebKit.WebContent"
 
-    public static let maxSeekSeconds: Double = 604_800 // 7 days
+    public static let maxSeekSeconds: Double = 604_800
 
     /// Normalizes child WebKit/helper bundles back to their parent browser bundle identifier.
     public static func normalizeBundleIdentifier(_ bundleID: String?) -> String {

@@ -1,13 +1,5 @@
-//
-//  YouTubeMusicModels.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 
-// MARK: - Configuration
 struct YouTubeMusicConfiguration: Sendable {
     let baseURL: String
     let bundleIdentifier: String
@@ -22,7 +14,6 @@ struct YouTubeMusicConfiguration: Sendable {
     )
 }
 
-// MARK: - API Models
 struct AuthResponse: Decodable, Sendable {
     let accessToken: String
 }
@@ -40,7 +31,6 @@ struct PlaybackResponse: Decodable, Sendable {
     let volume: Double?
 }
 
-// MARK: - WebSocket Message Types
 enum WebSocketMessageType: String, Sendable {
     case playerInfo = "PLAYER_INFO"
     case videoChanged = "VIDEO_CHANGED"
@@ -73,7 +63,6 @@ struct WebSocketMessage {
     }
 }
 
-// MARK: - Extensions
 extension PlaybackResponse {
     static func from(websocketData: [String: Any]) -> PlaybackResponse? {
         let songData = websocketData["song"] as? [String: Any]

@@ -1,10 +1,3 @@
-//
-//  TestView.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 
 struct FluidSlider: View {

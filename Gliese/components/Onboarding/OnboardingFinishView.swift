@@ -1,11 +1,3 @@
-//
-//  OnboardingFinishView.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
-
 import SwiftUI
 
 struct OnboardingFinishView: View {

@@ -1,10 +1,3 @@
-//
-//  FullscreenMediaDetection.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 import Combine
 import Defaults

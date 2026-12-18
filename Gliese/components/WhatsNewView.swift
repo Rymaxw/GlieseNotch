@@ -1,10 +1,3 @@
-//
-//  WhatsNewView.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 
 struct WhatsNewView: View {

@@ -208,7 +208,6 @@ public struct ClipboardMemoryStore: Sendable {
             return .ignoredDuplicateConsecutiveOrSelfCopy
         }
 
-        // Evict oldest unpinned entries until both count and byte budget have room
         while (entries.count >= maxEntries || (totalBytes + byteCount) > maxTotalBytes) {
             guard let evictIdx = entries.lastIndex(where: { !$0.isPinned }) else {
                 return .rejectedAllPinnedCapReached

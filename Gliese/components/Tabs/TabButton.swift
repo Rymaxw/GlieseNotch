@@ -1,10 +1,3 @@
-//
-//  TabButton.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 
 struct TabButton: View {

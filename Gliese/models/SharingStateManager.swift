@@ -1,10 +1,3 @@
-//
-//  SharingStateManager.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import AppKit
 import Combine
 import Foundation
@@ -122,8 +115,6 @@ final class SharingLifecycleDelegate: NSObject, NSSharingServiceDelegate, NSShar
 		onEnd()
 	}
 
-	// MARK: - NSSharingServicePickerDelegate
-
 	func sharingServicePicker(_ sharingServicePicker: NSSharingServicePicker, didChoose service: NSSharingService?) {
 		if service == nil {
 			if pickerActive && !serviceInProgress {
@@ -136,8 +127,6 @@ final class SharingLifecycleDelegate: NSObject, NSSharingServiceDelegate, NSShar
 		serviceInProgress = true
 		startTimeoutFallback()
 	}
-
-	// MARK: - NSSharingServiceDelegate
 
 	func sharingService(_ sharingService: NSSharingService, willShareItems items: [Any]) {
 		if !pickerActive && !serviceInProgress {

@@ -1,10 +1,3 @@
-//
-//  ListItemPopover.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 
 struct ListItemPopover<Content: View>: View {

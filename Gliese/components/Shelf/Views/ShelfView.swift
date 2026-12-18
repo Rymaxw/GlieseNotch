@@ -1,10 +1,3 @@
-//
-//  ShelfItemView.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 import AppKit
 
@@ -25,7 +18,6 @@ struct ShelfView: View {
                     handleDrop(providers: providers)
                 }
         }
-        // Bind Quick Look to shelf selection
         .onChange(of: selection.selectedIDs) {
             updateQuickLookSelection()
         }

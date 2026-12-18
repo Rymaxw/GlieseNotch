@@ -1,9 +1,3 @@
-//
-//  Button+Bouncing.swift
-//  Gliese
-//
-//  Gliese Team
-//
 import SwiftUI
 import Defaults
 

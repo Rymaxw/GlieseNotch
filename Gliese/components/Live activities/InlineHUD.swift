@@ -1,10 +1,3 @@
-//
-//  InlineHUDs.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 import Defaults
 

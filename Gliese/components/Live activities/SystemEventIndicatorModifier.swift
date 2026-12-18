@@ -1,10 +1,3 @@
-    //
-    //  SystemEventIndicatorModifier.swift
-    //  Gliese
-    //
-    //  Gliese Team
-    //
-
 import SwiftUI
 import AppKit
 import Defaults

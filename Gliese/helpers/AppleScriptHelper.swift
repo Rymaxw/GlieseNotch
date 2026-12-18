@@ -1,10 +1,3 @@
-//
-//  AppleScriptHelper.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 
 class AppleScriptHelper {

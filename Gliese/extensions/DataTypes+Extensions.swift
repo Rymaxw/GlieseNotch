@@ -1,10 +1,3 @@
-    //
-    //  DataTypes+Extensions.swift
-    //  Gliese
-    //
-    //  Gliese Team
-    //
-
 import Foundation
 
 

@@ -1,10 +1,3 @@
-//
-//  ApplicationRelauncher.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import AppKit
 
 enum ApplicationRelauncher {

@@ -1,10 +1,3 @@
-//
-//  LottieView.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 import Lottie
 import ObjectiveC

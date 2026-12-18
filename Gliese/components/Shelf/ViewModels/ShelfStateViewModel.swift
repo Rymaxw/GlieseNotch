@@ -1,9 +1,3 @@
-//
-//  ShelfStateViewModel.swift
-//  Gliese
-//
-//  Gliese Team
-
 import Foundation
 import AppKit
 import GlieseCore
@@ -20,9 +14,8 @@ final class ShelfStateViewModel: ObservableObject {
 
     var isEmpty: Bool { items.isEmpty }
 
-    // Queue for deferred bookmark updates to avoid publishing during view updates
-    private var pendingBookmarkUpdates: [ShelfItem.ID: Data] = [:]
-    private var updateTask: Task<Void, Never>?
+    private var deferredBookmarkUpdates: [ShelfItem.ID: Data] = [:]
+    private var deferredBookmarkUpdateTask: Task<Void, Never>?
 
     private init() {
         items = ShelfPersistenceService.shared.load()
@@ -49,11 +42,15 @@ final class ShelfStateViewModel: ObservableObject {
             item.cleanupStoredData()
         }
         items.removeAll()
+        Task { await ThumbnailService.shared.clearCache() }
     }
 
     func remove(_ item: ShelfItem) {
-        item.cleanupStoredData()
+        let removedURL = item.cleanupStoredData()
         items.removeAll { $0.id == item.id }
+        if let removedURL, removedURL.isFileURL {
+            Task { await ThumbnailService.shared.clearCache(for: removedURL) }
+        }
     }
 
     func updateBookmark(for item: ShelfItem, bookmark: Data) {
@@ -64,23 +61,22 @@ final class ShelfStateViewModel: ObservableObject {
     }
 
     private func scheduleDeferredBookmarkUpdate(for item: ShelfItem, bookmark: Data) {
-        pendingBookmarkUpdates[item.id] = bookmark
+        deferredBookmarkUpdates[item.id] = bookmark
         
-        // Cancel existing task and schedule a new one
-        updateTask?.cancel()
-        updateTask = Task { @MainActor [weak self] in
+        deferredBookmarkUpdateTask?.cancel()
+        deferredBookmarkUpdateTask = Task { @MainActor [weak self] in
             await Task.yield()
             
-            guard let self = self else { return }
+            guard !Task.isCancelled, let self = self else { return }
             
-            for (itemID, bookmarkData) in self.pendingBookmarkUpdates {
+            for (itemID, bookmarkData) in self.deferredBookmarkUpdates {
                 if let idx = self.items.firstIndex(where: { $0.id == itemID }),
                    case .file = self.items[idx].kind {
                     self.items[idx].kind = .file(bookmark: bookmarkData)
                 }
             }
             
-            self.pendingBookmarkUpdates.removeAll()
+            self.deferredBookmarkUpdates.removeAll()
         }
     }
 
@@ -101,6 +97,7 @@ final class ShelfStateViewModel: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             var keep: [ShelfItem] = []
+            var removedURLs: [URL] = []
             for item in self.items {
                 switch item.kind {
                 case .file(let data):
@@ -108,35 +105,40 @@ final class ShelfStateViewModel: ObservableObject {
                     if await bookmark.validate() {
                         keep.append(item)
                     } else {
-                        item.cleanupStoredData()
+                        if let url = item.cleanupStoredData(), url.isFileURL {
+                            removedURLs.append(url)
+                        }
                     }
                 default:
                     keep.append(item)
                 }
             }
             await MainActor.run { self.items = keep }
+            if keep.isEmpty {
+                await ThumbnailService.shared.clearCache()
+            } else {
+                for url in removedURLs {
+                    await ThumbnailService.shared.clearCache(for: url)
+                }
+            }
         }
     }
 
 
     func resolveFileURL(for item: ShelfItem) -> URL? {
-        guard case .file(let bookmarkData) = item.kind else { return nil }
-        let bookmark = Bookmark(data: bookmarkData)
-        let result = bookmark.resolve()
-        if let refreshed = result.refreshedData, refreshed != bookmarkData {
-            NSLog("Bookmark for \(item) stale; refreshing")
-            scheduleDeferredBookmarkUpdate(for: item, bookmark: refreshed)
-        }
-        return result.url
+        resolveBookmark(for: item) { scheduleDeferredBookmarkUpdate(for: item, bookmark: $0) }
     }
 
     func resolveAndUpdateBookmark(for item: ShelfItem) -> URL? {
+        resolveBookmark(for: item) { updateBookmark(for: item, bookmark: $0) }
+    }
+
+    private func resolveBookmark(for item: ShelfItem, onRefresh: (Data) -> Void) -> URL? {
         guard case .file(let bookmarkData) = item.kind else { return nil }
-        let bookmark = Bookmark(data: bookmarkData)
-        let result = bookmark.resolve()
+        let result = Bookmark(data: bookmarkData).resolve()
         if let refreshed = result.refreshedData, refreshed != bookmarkData {
             NSLog("Bookmark for \(item) stale; refreshing")
-            updateBookmark(for: item, bookmark: refreshed)
+            onRefresh(refreshed)
         }
         return result.url
     }

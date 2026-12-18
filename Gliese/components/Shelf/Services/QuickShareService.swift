@@ -1,15 +1,7 @@
-//
-//  QuickShareService.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import AppKit
 import Foundation
 import UniformTypeIdentifiers
 
-/// Dynamic representation of a sharing provider discovered at runtime
 struct QuickShareProvider: Identifiable, Hashable, Sendable {
     var id: String
     var imageData: Data?
@@ -22,7 +14,6 @@ class QuickShareService: ObservableObject {
     @Published var availableProviders: [QuickShareProvider] = []
     @Published var isPickerOpen = false
     private var cachedServices: [String: NSSharingService] = [:]
-    // Hold security-scoped URLs during sharing
     private var sharingAccessingURLs: [URL] = []
     private var lifecycleDelegate: SharingLifecycleDelegate?
    
@@ -31,8 +22,6 @@ class QuickShareService: ObservableObject {
             await discoverAvailableProviders()
         }
     }
-    
-    // MARK: - Provider Discovery
     
     @MainActor
     func discoverAvailableProviders() async {
@@ -79,7 +68,6 @@ class QuickShareService: ObservableObject {
 
     }
     
-    // MARK: - File Picker
     @MainActor
     func showFilePicker(for provider: QuickShareProvider, from view: NSView?) async {
         guard !isPickerOpen else {
@@ -114,16 +102,12 @@ class QuickShareService: ObservableObject {
         completion(response)
     }
     
-    // MARK: - Sharing
     @MainActor
     func shareFilesOrText(_ items: [Any], using provider: QuickShareProvider, from view: NSView?) async {
         let fileURLs = items.compactMap { $0 as? URL }.filter { $0.isFileURL }
-        // Stop any previous sharing access
         stopSharingAccessingURLs()
-        // Start security-scoped access for all file URLs
         sharingAccessingURLs = fileURLs.filter { $0.startAccessingSecurityScopedResource() }
 
-        // Setup lifecycle delegate to keep notch open during picker/service
         let delegate = SharingStateManager.shared.makeDelegate { [weak self] in
             self?.lifecycleDelegate = nil
             self?.stopSharingAccessingURLs()
@@ -131,7 +115,6 @@ class QuickShareService: ObservableObject {
         lifecycleDelegate = delegate
 
         if let svc = cachedServices[provider.id], svc.canPerform(withItems: items) {
-            // For direct service path, explicitly mark service interaction start
             delegate.markServiceBegan()
             svc.delegate = delegate
             svc.perform(withItems: items)
@@ -152,7 +135,6 @@ class QuickShareService: ObservableObject {
         }
         sharingAccessingURLs.removeAll()
     }
-// MARK: - SharingServiceDelegate
 
 private class SharingServiceDelegate: NSObject {}
     
@@ -171,7 +153,6 @@ private class SharingServiceDelegate: NSObject {}
             }
         }
 
-        // If text was found, prioritize sharing it.
         if let text = foundText {
             if shareProvider.supportsRawText {
                 await shareFilesOrText([text], using: shareProvider, from: view)
@@ -202,8 +183,6 @@ private class SharingServiceDelegate: NSObject {}
         return nil
     }
 }
-
-// MARK: - App Storage Extension for Provider Selection
 
 extension QuickShareProvider {
     static var defaultProvider: QuickShareProvider {

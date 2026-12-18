@@ -1,8 +1,3 @@
-//  BrightnessManager.swift
-//  Gliese
-//
-//  Gliese Team
-
 import AppKit
 
 final class BrightnessManager: ObservableObject {
@@ -64,9 +59,6 @@ final class BrightnessManager: ObservableObject {
 	}
 }
 
-// (DisplayServices helpers moved into XPC helper)
-
-// MARK: - Keyboard Backlight Controller
 final class KeyboardBacklightManager: ObservableObject {
 	static let shared = KeyboardBacklightManager()
 

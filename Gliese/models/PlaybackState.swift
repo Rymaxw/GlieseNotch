@@ -1,10 +1,3 @@
-//
-//  PlaybackState.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 
 enum RepeatMode: Int, Codable {

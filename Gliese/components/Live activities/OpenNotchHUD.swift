@@ -1,10 +1,3 @@
-//
-//  OpenNotchHUD.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 import Defaults
 
@@ -17,7 +10,6 @@ struct OpenNotchHUD: View {
     
     var body: some View {
         HStack(spacing: 8) {
-            // Icon
             Group {
                 switch type {
                 case .volume:
@@ -46,12 +38,11 @@ struct OpenNotchHUD: View {
             .foregroundStyle(.white)
             .frame(width: 20, alignment: .center)
             
-            // Slider or Status Text
             if type != .mic {
                 DraggableProgressBar(value: $value, onChange: { newVal in
                      updateSystemValue(newVal)
                 })
-                .frame(width: showPercentage ? 65 : 108) // Fixed width for consistency
+                .frame(width: showPercentage ? 65 : 108)
             } else {
                 Text(value > 0 ? "Unmuted" : "Muted")
                     .font(.system(size: 13, weight: .medium))
@@ -59,7 +50,6 @@ struct OpenNotchHUD: View {
                     .fixedSize()
             }
             
-            // Percentage Text
             if type != .mic && showPercentage {
                 Text("\(Int(value * 100))%")
                     .font(.system(size: 12, weight: .medium))

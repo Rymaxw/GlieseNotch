@@ -1,10 +1,3 @@
-//
-//  BoringExtrasMenu.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 
 struct BoringLargeButtons: View {
@@ -74,7 +67,6 @@ struct BoringExtrasMenu : View {
         BoringLargeButtons(
             action: {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    //vm.openMusic()
                 }
             },
             icon: Image(systemName: "arrow.down.forward.and.arrow.up.backward"),

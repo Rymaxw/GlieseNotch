@@ -144,7 +144,6 @@ func parseTimestamp(_ token: String) -> Double? {
     } else if parts.count == 3 {
         let lastHasDecimal = parts[2].contains(".") || parts[2].contains(",")
         if lastHasDecimal {
-            // [hh:mm:ss.xx] or [hh:mm:ss,xx]
             guard (1...3).contains(parts[0].count), isDigits(parts[0]),
                   (1...2).contains(parts[1].count), isDigits(parts[1]),
                   let hours = Int(parts[0]), hours >= 0,
@@ -152,7 +151,6 @@ func parseTimestamp(_ token: String) -> Double? {
                   let (secs, frac) = parseSecondsAndFraction(parts[2], maxSeconds: 99) else { return nil }
             return Double(hours * 3600 + minutes * 60 + secs) + frac
         } else {
-            // [mm:ss:xx] or [mm:ss:xxx] (colon-separated fractional seconds)
             guard (1...5).contains(parts[0].count), isDigits(parts[0]),
                   (1...2).contains(parts[1].count), isDigits(parts[1]),
                   (1...3).contains(parts[2].count), isDigits(parts[2]),
@@ -180,7 +178,6 @@ private func parseSecondsAndFraction(_ raw: Substring, maxSeconds: Int) -> (Int,
     return (secs, frac)
 }
 
-/// Strips enhanced LRC inline word timestamps such as `<00:12.34>` while preserving ordinary text and `<3`.
 private func stripInlineWordTimestamps(_ input: String) -> String {
     guard input.contains("<") else { return input }
     var out = ""
@@ -192,7 +189,6 @@ private func stripInlineWordTimestamps(_ input: String) -> String {
             let token = String(input[input.index(after: index)..<close]).trimmingCharacters(in: .whitespaces)
             if token.count <= LRCParser.tokenCap, parseTimestamp(token) != nil {
                 let nextIndex = input.index(after: close)
-                // Avoid creating double spaces when an inline timestamp sat between two spaces.
                 if out.last == " ", nextIndex < input.endIndex, input[nextIndex] == " " {
                     index = input.index(after: nextIndex)
                 } else {

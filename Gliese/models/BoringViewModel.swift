@@ -1,10 +1,3 @@
-//
-//  BoringViewModel.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Combine
 import Defaults
 import SwiftUI
@@ -71,23 +64,19 @@ class BoringViewModel: NSObject, ObservableObject {
     }
     
     private func setupDetectorObserver() {
-        // Publisher for the user’s fullscreen detection setting
         let enabledPublisher = Defaults
             .publisher(.hideNotchOption)
             .map(\.newValue)
             .map { $0 != .never }
             .removeDuplicates()
 
-        // Publisher for the current screen UUID (non-nil, distinct)
         let screenPublisher = $screenUUID
             .compactMap { $0 }
             .removeDuplicates()
 
-        // Publisher for fullscreen status dictionary
         let fullscreenStatusPublisher = detector.$fullscreenStatus
             .removeDuplicates()
 
-        // Combine all three: screen UUID, fullscreen status, and enabled setting
         Publishers.CombineLatest3(screenPublisher, fullscreenStatusPublisher, enabledPublisher)
             .map { screenUUID, fullscreenStatus, enabled in
                 let isFullscreen = fullscreenStatus[screenUUID] ?? false
@@ -103,7 +92,6 @@ class BoringViewModel: NSObject, ObservableObject {
             .store(in: &cancellables)
     }
 
-    // Computed property for effective notch height
     var effectiveClosedNotchHeight: CGFloat {
         let currentScreen = screenUUID.flatMap { NSScreen.screen(withUUID: $0) }
         let noNotchAndFullscreen = hideOnClosed && (currentScreen?.safeAreaInsets.top ?? 0 <= 0 || currentScreen == nil)
@@ -194,12 +182,10 @@ class BoringViewModel: NSObject, ObservableObject {
         self.notchSize = openNotchSize
         self.notchState = .open
         
-        // Force music information update when notch is opened
         MusicManager.shared.forceUpdate()
     }
 
     func close() {
-        // Do not close while a share picker or sharing service is active
         if SharingStateManager.shared.preventNotchClose {
             return
         }
@@ -209,8 +195,6 @@ class BoringViewModel: NSObject, ObservableObject {
         self.coordinator.sneakPeek.show = false
         self.edgeAutoOpenActive = false
 
-        // Set the current view to shelf if it contains files and the user enables openShelfByDefault
-        // Otherwise, if the user has not enabled openLastShelfByDefault, set the view to home
     if !ShelfStateViewModel.shared.isEmpty && Defaults[.openShelfByDefault] {
             coordinator.currentView = .shelf
         } else if !coordinator.openLastTabByDefault {

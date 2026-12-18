@@ -1,10 +1,3 @@
-//
-//  ImageService.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 import Defaults
 
@@ -19,8 +12,8 @@ public final class ImageService: ImageServiceProtocol {
 
     private init() {
         let config = URLSessionConfiguration.default
-        let cache = URLCache(memoryCapacity: 50 * 1024 * 1024, // 50MB
-                             diskCapacity: 100 * 1024 * 1024, // 100MB
+        let cache = URLCache(memoryCapacity: 50 * 1024 * 1024,
+                             diskCapacity: 100 * 1024 * 1024,
                              diskPath: "artwork_cache")
         config.urlCache = cache
         config.timeoutIntervalForRequest = 15

@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Minimal wrapper to create a DMG using dmgbuild.
-# Usage: ./create_dmg.sh <app_path> <dmg_output> <volume_name>
-
 APP_PATH="${1:?App path required}"
 DMG_OUTPUT="${2:?DMG output path required}"
 VOLUME_NAME="${3:?Volume name required}"
@@ -59,7 +56,6 @@ find_app_icns() {
     fi
   fi
 
-  # Fallback: any .icns inside the app bundle
   local candidate
   candidate="$(find "$app/Contents/Resources" -maxdepth 1 -name '*.icns' -print -quit 2>/dev/null || true)"
   if [ -n "$candidate" ] && [ -f "$candidate" ]; then
@@ -83,7 +79,6 @@ BACKGROUND_TIFF="$BACKGROUND_DIR/background.tiff"
 
 export DMG_BACKGROUND="$(abs_path "$BACKGROUND_TIFF")"
 
-# Badge icon: use the app's icon for badging the volume icon
 if DMG_ICON_ICNS="$(find_app_icns "$DMG_APP_PATH" 2>/dev/null)"; then
   export DMG_BADGE_ICON="$(abs_path "$DMG_ICON_ICNS")"
   echo "Using badge icon for DMG volume."
@@ -93,7 +88,6 @@ fi
 
 echo "Creating DMG via dmgbuild: app=$DMG_APP_PATH output=$DMG_OUTPUT volume=$DMG_VOLUME_NAME"
 
-# Validate inputs early to give clearer errors for common typos
 if [ ! -e "$DMG_APP_PATH" ]; then
   echo "Error: App path not found: $DMG_APP_PATH" >&2
   echo "Make sure you passed the correct .app path (e.g. Release/Boring Notch.app)" >&2

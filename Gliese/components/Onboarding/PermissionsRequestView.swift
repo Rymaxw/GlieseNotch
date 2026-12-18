@@ -1,10 +1,3 @@
-//
-//  PermissionsRequestView.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 
 struct PermissionRequestView: View {

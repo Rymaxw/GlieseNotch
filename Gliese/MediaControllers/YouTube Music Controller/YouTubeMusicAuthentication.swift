@@ -1,13 +1,5 @@
-//
-//  YouTubeMusicAuthentication.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 
-// MARK: - Authentication Manager
 actor YouTubeMusicAuthManager {
     private var accessToken: String?
     private var authenticationTask: Task<String, Error>?
@@ -22,17 +14,14 @@ actor YouTubeMusicAuthManager {
     }
     
     func authenticate() async throws -> String {
-        // Return existing token if valid
         if let token = accessToken {
             return token
         }
         
-        // Wait for ongoing authentication if in progress
         if let task = authenticationTask {
             return try await task.value
         }
         
-        // Start new authentication
         let task = Task<String, Error> {
             do {
                 let token = try await httpClient.authenticate()
@@ -64,7 +53,6 @@ actor YouTubeMusicAuthManager {
     }
 }
 
-// MARK: - Authentication State
 enum AuthenticationState: Sendable {
     case unauthenticated
     case authenticating

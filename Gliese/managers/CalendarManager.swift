@@ -1,15 +1,6 @@
-//
-//  CalendarManager.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Defaults
 import EventKit
 import SwiftUI
-
-// MARK: - CalendarManager
 
 @MainActor
 class CalendarManager: ObservableObject {
@@ -55,7 +46,7 @@ class CalendarManager: ObservableObject {
         let all = await calendarService.calendars()
         self.eventCalendars = all.filter { !$0.isReminder }
         self.reminderLists = all.filter { $0.isReminder }
-        self.allCalendars = all // for legacy compatibility, can be removed if not needed
+        self.allCalendars = all
         updateSelectedCalendars()
     }
 
@@ -127,7 +118,6 @@ class CalendarManager: ObservableObject {
         
 
     func updateSelectedCalendars() {
-        // Populate selectedCalendarIDs based on Defaults calendar selection state
         switch Defaults[.calendarSelectionState] {
         case .all:
             selectedCalendarIDs = Set(allCalendars.map { $0.id })
@@ -135,7 +125,6 @@ class CalendarManager: ObservableObject {
             selectedCalendarIDs = identifiers
         }
 
-        // Update the local calendar objects that correspond to the selected ids
         selectedCalendars = allCalendars.filter { selectedCalendarIDs.contains($0.id) }
     }
 
@@ -162,7 +151,7 @@ class CalendarManager: ObservableObject {
 
             selectionState =
                 identifiers.isEmpty
-                ? .all : identifiers.count == allCalendars.count ? .all : .selected(identifiers)  // if empty, select all
+                ? .all : identifiers.count == allCalendars.count ? .all : .selected(identifiers)
         }
 
         Defaults[.calendarSelectionState] = selectionState
@@ -191,7 +180,6 @@ class CalendarManager: ObservableObject {
     
     func setReminderCompleted(reminderID: String, completed: Bool) async {
         await calendarService.setReminderCompleted(reminderID: reminderID, completed: completed)
-        // Refresh events after updating
         events = await calendarService.events(
             from: currentWeekStartDate,
             to: Calendar.current.date(byAdding: .day, value: 1, to: currentWeekStartDate)!,

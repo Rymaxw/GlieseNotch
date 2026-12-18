@@ -1,10 +1,3 @@
-//
-//  SoftwareUpdater.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 import Sparkle
 
@@ -24,7 +17,6 @@ struct CheckForUpdatesView: View {
     init(updater: SPUUpdater) {
         self.updater = updater
         
-        // Create our view model for our CheckForUpdatesView
         self.checkForUpdatesViewModel = CheckForUpdatesViewModel(updater: updater)
     }
     

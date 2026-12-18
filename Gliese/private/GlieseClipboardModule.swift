@@ -140,8 +140,6 @@ final class GlieseClipboardManager: ObservableObject {
     }
 }
 
-// MARK: - Notch Session Clipboard Tab View
-
 struct GlieseClipboardView: View {
     @ObservedObject var clipboard = GlieseClipboardManager.shared
 

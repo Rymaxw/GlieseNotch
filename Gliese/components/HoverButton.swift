@@ -1,10 +1,3 @@
-//
-//  HoverButton.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 
 struct HoverButton: View {

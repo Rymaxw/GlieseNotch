@@ -1,10 +1,3 @@
-//
-//  BoringHeader.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Defaults
 import SwiftUI
 

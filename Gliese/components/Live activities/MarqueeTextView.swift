@@ -1,10 +1,3 @@
-//
-//  MarqueeTextView.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 
 struct SizePreferenceKey: PreferenceKey {

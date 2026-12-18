@@ -1,10 +1,3 @@
-//
-//  ShelfItem.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import AppKit
 import Foundation
 
@@ -65,7 +58,6 @@ struct ShelfItem: Identifiable, Codable, Equatable, Sendable {
             let bookmark = Bookmark(data: bookmarkData)
             guard let resolvedURL = bookmark.resolveURL() else { return "" }
             
-            // Check for stored data files (text blocks, weblocs, etc.) to provide friendly names
             if resolvedURL.pathExtension.lowercased() == "json" && resolvedURL.path.contains("TextBlocks") {
                 do {
                     let data = try Data(contentsOf: resolvedURL)
@@ -89,7 +81,6 @@ struct ShelfItem: Identifiable, Codable, Equatable, Sendable {
                         return textData.displayTitle
                     }
                 } catch {
-                    // Fall through to default naming
                 }
             } else if resolvedURL.pathExtension.lowercased() == "webloc" && resolvedURL.path.contains("WebLocs") {
                 do {
@@ -100,7 +91,6 @@ struct ShelfItem: Identifiable, Codable, Equatable, Sendable {
                         return title ?? urlString
                     }
                 } catch {
-                    // Fall through to default naming
                 }
             }
             return (try? resolvedURL.resourceValues(forKeys: [.localizedNameKey]).localizedName) ?? resolvedURL.lastPathComponent
@@ -140,17 +130,17 @@ struct ShelfItem: Identifiable, Codable, Equatable, Sendable {
     }
     
 
-    func cleanupStoredData() {
+    @discardableResult
+    func cleanupStoredData() -> URL? {
         guard case let .file(bookmark) = kind,
-              let context = resolvedContext(for: bookmark) else { return }
+              let context = resolvedContext(for: bookmark) else { return nil }
         
         let url = context.url
         
-        // Handle temporary files
         if isTemporary {
             TemporaryFileStorageService.shared.removeTemporaryFileIfNeeded(at: url)
-            return
         }
+        return url
     }
 }
 
@@ -186,7 +176,6 @@ private extension ShelfItem {
     }
 }
 
-// MARK: - Identity key for deduplication
 extension ShelfItem {
     var identityKey: String {
         switch kind {
@@ -203,7 +192,6 @@ extension ShelfItem {
     }
 }
 
-// MARK: - Private helpers
 private extension ShelfItemKind {
     var iconSymbolName: String {
         switch self {
@@ -219,10 +207,8 @@ private extension ShelfItemKind {
 
 private extension ShelfItem {
     func resolvedContext(for bookmarkData: Data) -> (url: URL, bookmark: Data)? {
-        let bookmark = Bookmark(data: bookmarkData)
-        if let url = bookmark.resolveURL() {
-            return (url, bookmark.refreshedData ?? bookmarkData)
-        }
-        return nil
+        let result = Bookmark(data: bookmarkData).resolve()
+        guard let url = result.url else { return nil }
+        return (url, result.refreshedData ?? bookmarkData)
     }
 }

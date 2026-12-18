@@ -1,10 +1,3 @@
-//
-//  TabSelectionView.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 
 struct TabModel: Identifiable {

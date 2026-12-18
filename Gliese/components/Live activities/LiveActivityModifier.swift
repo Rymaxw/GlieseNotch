@@ -1,10 +1,3 @@
-//
-//  LiveActivityModifier.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 
 enum ActivityType {
@@ -24,7 +17,6 @@ struct LiveActivityModifier<Left: View, Right: View>: ViewModifier {
                 HStack {
                     leftContent()
                     Spacer()
-                        //.frame(minWidth: vm.closedNotchSize.width)
                     rightContent()
                 }
                 .padding()

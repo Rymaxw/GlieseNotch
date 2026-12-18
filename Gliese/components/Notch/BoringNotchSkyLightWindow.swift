@@ -1,10 +1,3 @@
-//
-//  BoringNotchSkyLightWindow.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Cocoa
 import SkyLightWindow
 import Defaults
@@ -22,7 +15,6 @@ extension SkyLightOperator {
             return
         }
         
-        // Remove the window from the SkyLight space
         _ = SLSRemoveWindowsFromSpaces(
             connection,
             [window.windowNumber] as CFArray,
@@ -65,7 +57,6 @@ class BoringNotchSkyLightWindow: NSPanel {
         hasShadow = false
         isReleasedWhenClosed = false
         
-        // Force dark appearance regardless of system setting
         appearance = NSAppearance(named: .darkAqua)
         
         collectionBehavior = [
@@ -75,12 +66,10 @@ class BoringNotchSkyLightWindow: NSPanel {
             .ignoresCycle,
         ]
         
-        // Apply initial sharing type setting
         updateSharingType()
     }
     
     private func setupObservers() {
-        // Listen for changes to the hideFromScreenRecording setting
         Defaults.publisher(.hideFromScreenRecording)
             .sink { [weak self] _ in
                 self?.updateSharingType()

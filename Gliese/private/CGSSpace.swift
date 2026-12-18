@@ -11,7 +11,6 @@
 
 import AppKit
 
-/// Small Spaces API wrapper.
 public final class CGSSpace {
     private let identifier: CGSSpaceID
 
@@ -43,7 +42,6 @@ public final class CGSSpace {
     }
 }
 
-// CGSSpace stuff:
 fileprivate typealias CGSConnectionID = UInt
 fileprivate typealias CGSSpaceID = UInt64
 @_silgen_name("_CGSDefaultConnection")

@@ -1,10 +1,3 @@
-//
-//  MouseTracker.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 
 extension NSScreen {

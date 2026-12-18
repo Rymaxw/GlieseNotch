@@ -1,20 +1,11 @@
-//
-//  SpotifyController.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 import Combine
 import SwiftUI
 
 class SpotifyController: MediaControllerProtocol {
     func setFavorite(_ favorite: Bool) async {
-        //Placeholder
     }
     
-    // MARK: - Properties
     @Published private var playbackState: PlaybackState = PlaybackState(
         bundleIdentifier: "com.spotify.client"
     )
@@ -31,7 +22,6 @@ class SpotifyController: MediaControllerProtocol {
 
     private var notificationTask: Task<Void, Never>?
     
-    // Constant for time between command and update
     private let commandUpdateDelay: Duration = .milliseconds(25)
 
     private var lastArtworkURL: String?
@@ -63,7 +53,6 @@ class SpotifyController: MediaControllerProtocol {
         artworkFetchTask?.cancel()
     }
     
-    // MARK: - Protocol Implementation
     func play() async { await executeCommand("play") }
     func pause() async { await executeCommand("pause") }
     func togglePlay() async { await executeCommand("playpause") }
@@ -162,8 +151,6 @@ class SpotifyController: MediaControllerProtocol {
             }
         }
     }
-    
-// MARK: - Private Methods
     
     private func executeCommand(_ command: String) async {
         let script = "tell application \"Spotify\" to \(command)"

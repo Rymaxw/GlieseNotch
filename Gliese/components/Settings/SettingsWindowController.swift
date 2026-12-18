@@ -1,10 +1,3 @@
-//
-//  SettingsWindowController.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import AppKit
 import SwiftUI
 import Defaults
@@ -15,16 +8,7 @@ class SettingsWindowController: NSWindowController {
     private var updaterController: SPUStandardUpdaterController?
     
     private init() {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 700, height: 600),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        
-        super.init(window: window)
-        
-        setupWindow()
+        super.init(window: nil)
     }
     
     required init?(coder: NSCoder) {
@@ -32,8 +16,22 @@ class SettingsWindowController: NSWindowController {
     }
     
     func setUpdaterController(_ controller: SPUStandardUpdaterController) {
+        let didChange = self.updaterController !== controller
         self.updaterController = controller
-        // Recreate the content view with the proper updater controller
+        if window != nil && didChange {
+            setupWindow()
+        }
+    }
+
+    private func ensureWindowIfNeeded() {
+        guard window == nil else { return }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 700, height: 600),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        self.window = window
         setupWindow()
     }
     
@@ -46,31 +44,25 @@ class SettingsWindowController: NSWindowController {
         window.toolbarStyle = .unified
         window.isMovableByWindowBackground = true
         
-        // Make it behave like a regular app window with proper Spaces support
         window.collectionBehavior = [.managed, .participatesInCycle, .fullScreenAuxiliary]
         
-        // Ensure proper window behavior
         window.hidesOnDeactivate = false
         window.isExcludedFromWindowsMenu = false
         
-        // Configure window to be a standard document-style window
         window.isRestorable = true
         window.identifier = NSUserInterfaceItemIdentifier("BoringNotchSettingsWindow")
         
-        // Create the SwiftUI content
         let settingsView = SettingsView(updaterController: updaterController)
         let hostingView = NSHostingView(rootView: settingsView)
         window.contentView = hostingView
         
-        // Handle window closing
         window.delegate = self
     }
     
     func showWindow() {
-        // Set app to regular mode first
+        ensureWindowIfNeeded()
         NSApp.setActivationPolicy(.regular)
         
-        // If window is already visible, bring it to front properly
         if window?.isVisible == true {
             NSApp.activate(ignoringOtherApps: true)
             window?.orderFrontRegardless()
@@ -78,15 +70,12 @@ class SettingsWindowController: NSWindowController {
             return
         }
         
-        // Show the window with proper ordering
         window?.orderFrontRegardless()
         window?.makeKeyAndOrderFront(nil)
         window?.center()
         
-        // Activate the app and ensure window gets focus
         NSApp.activate(ignoringOtherApps: true)
         
-        // Force window to front after activation
         DispatchQueue.main.async { [weak self] in
             self?.window?.makeKeyAndOrderFront(nil)
         }
@@ -100,7 +89,6 @@ class SettingsWindowController: NSWindowController {
     private func relinquishFocus() {
         window?.orderOut(nil)
         
-        // Set app back to accessory mode immediately
         NSApp.setActivationPolicy(.accessory)
     }
 }
@@ -115,7 +103,6 @@ extension SettingsWindowController: NSWindowDelegate {
     }
     
     func windowDidBecomeKey(_ notification: Notification) {
-        // Ensure app is in regular mode when window becomes key
         NSApp.setActivationPolicy(.regular)
     }
     

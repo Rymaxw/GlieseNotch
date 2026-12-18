@@ -1,10 +1,3 @@
-//
-//  generic.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 import Defaults
 

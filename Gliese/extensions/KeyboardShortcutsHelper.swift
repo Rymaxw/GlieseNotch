@@ -1,10 +1,3 @@
-//
-//  KeyboardShortcutsHelper.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import KeyboardShortcuts
 import SwiftUI
 import Carbon
@@ -32,7 +25,7 @@ extension KeyboardShortcuts.Shortcut {
         var nameBuffer = [UniChar](repeating: 0, count : maxNameLength)
         var nameLength = 0
         
-        let modifierKeys = UInt32(alphaLock >> 8) & 0xFF // Caps Lock
+        let capsLockModifierByte = UInt32(alphaLock >> 8) & 0xFF
         var deadKeys: UInt32 = 0
         let keyboardType = UInt32(LMGetKbdType())
         
@@ -44,7 +37,7 @@ extension KeyboardShortcuts.Shortcut {
         let layoutData = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
         let osStatus = layoutData.withUnsafeBytes {
             UCKeyTranslate($0.bindMemory(to: UCKeyboardLayout.self).baseAddress, carbonKeyCode, UInt16(kUCKeyActionDown),
-                           modifierKeys, keyboardType, UInt32(kUCKeyTranslateNoDeadKeysMask),
+                           capsLockModifierByte, keyboardType, UInt32(kUCKeyTranslateNoDeadKeysMask),
                            &deadKeys, maxNameLength, &nameLength, &nameBuffer)
         }
         guard osStatus == noErr else {
@@ -52,7 +45,11 @@ extension KeyboardShortcuts.Shortcut {
             return nil
         }
         
-        return KeyEquivalent(Character(String(utf16CodeUnits: nameBuffer, count: nameLength)))
+        let translated = String(utf16CodeUnits: nameBuffer, count: nameLength)
+        guard translated.count == 1, let character = translated.first else {
+            return nil
+        }
+        return KeyEquivalent(character)
     }
     
     func toEventModifiers() -> SwiftUI.EventModifiers {

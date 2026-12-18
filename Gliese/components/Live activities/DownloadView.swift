@@ -1,10 +1,3 @@
-//
-//  DownloadView.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 import SwiftUI
 

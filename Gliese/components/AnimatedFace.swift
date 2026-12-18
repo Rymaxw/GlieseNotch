@@ -1,9 +1,3 @@
-//
-//  AnimatedFace.swift
-//
-//  Gliese Team
-//
-
 import AppKit
 import Defaults
 import SwiftUI

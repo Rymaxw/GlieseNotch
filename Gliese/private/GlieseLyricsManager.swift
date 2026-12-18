@@ -231,8 +231,6 @@ final class GlieseLyricsManager: ObservableObject {
         NSWorkspace.shared.open(lyricsDirectoryURL)
     }
 
-    // MARK: - Resolution Pipeline
-
     private func resolveLyrics(
         for query: LyricsQueryTrack,
         trackKey: String,
@@ -244,14 +242,11 @@ final class GlieseLyricsManager: ObservableObject {
               trackKey == currentTrackKey else { return }
         state = .loading
 
-        // 1. Offline local .lrc file lookup (zero network activity)
         if let localRaw = findLocalLRCContent(title: query.title, artist: query.artist) {
             applyParsedLyrics(raw: localRaw, sourceLabel: "Local .lrc", initialOffset: initialOffset)
             return
         }
 
-        // 2. Local cached LRCLIB response (zero network activity).
-        //    Plain-only cached entries expire after 24h (or when missing cachedAt) so they can upgrade to synced lyrics.
         var stalePlainFallback: LRCLIBCandidate?
         if let cached = loadCachedEntry(forKey: trackKey) {
             if !cached.isStalePlain || !Defaults[.glieseAllowOnlineLyrics] {
@@ -261,7 +256,6 @@ final class GlieseLyricsManager: ObservableObject {
             stalePlainFallback = cached.candidate
         }
 
-        // 3. Online LRCLIB lookup — strictly gated on user opt-in (A08)
         guard Defaults[.glieseAllowOnlineLyrics] else {
             state = .onlineConsentRequired
             return
@@ -374,7 +368,6 @@ final class GlieseLyricsManager: ObservableObject {
                     break
                 }
             }
-            // Fall through to plainLyrics if syncedLyrics was malformed or parsed empty.
         }
         if let plain = candidate.plainLyrics, !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             state = .plainText(plain, sourceLabel: sourceLabel)
@@ -447,7 +440,6 @@ final class GlieseLyricsManager: ObservableObject {
             }
         }
 
-        // Step 1: Cleaned title + cleaned artist (handles "- Topic", "VEVO", "(Official Audio)", "Artist - Title")
         if !sanitized.cleanTitle.isEmpty {
             if !sanitized.cleanArtist.isEmpty {
                 appendStep([
@@ -463,7 +455,6 @@ final class GlieseLyricsManager: ObservableObject {
             }
         }
 
-        // Step 2: Stripped title + primary artist (handles multi-artist commas, "(feat. ...)", "- Remastered")
         let fallbackArtist = sanitized.inferredArtist ?? sanitized.primaryArtist
         if !sanitized.strippedTitle.isEmpty && !fallbackArtist.isEmpty {
             appendStep([
@@ -472,7 +463,6 @@ final class GlieseLyricsManager: ObservableObject {
             ])
         }
 
-        // Step 3: Free-text q= fallback (handles diacritics, channel names, and minor metadata mismatches)
         let qParts = [sanitized.strippedTitle, fallbackArtist].filter { !$0.isEmpty }
         if !qParts.isEmpty {
             appendStep([URLQueryItem(name: "q", value: qParts.joined(separator: " "))])
@@ -580,7 +570,6 @@ final class GlieseLyricsManager: ObservableObject {
             if let cachedAt = dto.cachedAt {
                 isStalePlain = (Date().timeIntervalSince1970 - cachedAt) > Self.plainLyricsCacheTTLSeconds
             } else {
-                // Legacy plain-only entry written before TTL/scoring fixes: allow upgrading to synced once online.
                 isStalePlain = true
             }
         } else {

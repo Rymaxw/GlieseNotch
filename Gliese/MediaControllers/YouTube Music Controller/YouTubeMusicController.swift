@@ -1,17 +1,8 @@
-//
-//  YouTubeMusicController.swift
-//  Gliese
-//
-//  Created By Alexander on 2025-03-30.
-//  Modified by Pranav on 2025-06-16.
-//
-
 import Foundation
 import Combine
 import SwiftUI
 
 final class YouTubeMusicController: MediaControllerProtocol {
-    // MARK: - Published Properties
     @Published var playbackState = PlaybackState(
         bundleIdentifier: YouTubeMusicConfiguration.default.bundleIdentifier
     )
@@ -43,7 +34,6 @@ final class YouTubeMusicController: MediaControllerProtocol {
         }
     }
 
-    // MARK: - Private Properties
     private let configuration: YouTubeMusicConfiguration
     private let httpClient: YouTubeMusicHTTPClient
     private let authManager: YouTubeMusicAuthManager
@@ -53,7 +43,6 @@ final class YouTubeMusicController: MediaControllerProtocol {
     private var appStateObserver: Task<Void, Never>?
     private var reconnectDelay: TimeInterval = 1.0
     
-    // MARK: - Initialization
     init(configuration: YouTubeMusicConfiguration = .default) {
         self.configuration = configuration
         self.httpClient = YouTubeMusicHTTPClient(baseURL: configuration.baseURL)
@@ -66,7 +55,6 @@ final class YouTubeMusicController: MediaControllerProtocol {
         }
     }
     
-    // MARK: - MediaControllerProtocol Implementation
     func play() async { await sendCommand(endpoint: "/play", method: "POST") }
     
     func pause() async { await sendCommand(endpoint: "/pause", method: "POST") }
@@ -113,7 +101,6 @@ final class YouTubeMusicController: MediaControllerProtocol {
             let token = try await authManager.authenticate()
             let response = try await httpClient.getPlaybackInfo(token: token)
             await updatePlaybackState(with: response)
-            // Fetch like state if supported
             do {
                 let likeResp = try await httpClient.getLikeState(token: token)
                 var newState = playbackState
@@ -122,7 +109,6 @@ final class YouTubeMusicController: MediaControllerProtocol {
                         case "LIKE":
                             newState.isFavorite = true
                         case "DISLIKE":
-                            // We don't have a separate dislike UI yet, treat as not favorited
                             newState.isFavorite = false
                         default:
                             newState.isFavorite = false
@@ -132,7 +118,6 @@ final class YouTubeMusicController: MediaControllerProtocol {
                     }
                 playbackState = newState
             } catch {
-                // Don't treat it as an error if the like endpoint doesn't exist — just skip
             }
         } catch YouTubeMusicError.authenticationRequired {
             await authManager.invalidateToken()
@@ -141,7 +126,6 @@ final class YouTubeMusicController: MediaControllerProtocol {
         }
     }
     
-    // MARK: - Private Methods
     private func setupAppStateObserver() {
         appStateObserver = Task { [weak self] in
             await withTaskGroup(of: Void.self) { group in
@@ -228,7 +212,7 @@ final class YouTubeMusicController: MediaControllerProtocol {
         do {
             try await client.connect(to: wsURL, with: token)
             webSocketClient = client
-            stopPeriodicUpdates() // WebSocket will provide real-time updates
+            stopPeriodicUpdates()
             reconnectDelay = configuration.reconnectDelay.lowerBound
         } catch {
             print("[YouTubeMusicController] WebSocket connection failed: \(error)")
@@ -304,7 +288,7 @@ final class YouTubeMusicController: MediaControllerProtocol {
     
     private func handleWebSocketDisconnect() async {
         webSocketClient = nil
-        await startPeriodicUpdates() // Fallback to polling
+        await startPeriodicUpdates()
         await scheduleReconnect()
     }
     
@@ -359,7 +343,6 @@ final class YouTubeMusicController: MediaControllerProtocol {
                 body: body,
                 token: token
             )
-            // Lightweight endpoint-specific parsing
             if endpoint == "/shuffle" {
                 if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let shuffleState = json["state"] as? Bool {
                     playbackState.isShuffled = shuffleState
@@ -371,7 +354,6 @@ final class YouTubeMusicController: MediaControllerProtocol {
                     if let mode = json["mode"] as? String { updateRepeatMode(mode) }
                 }
             }  else if endpoint == "/switch-repeat" {
-                // Find next repeat mode
                 let nextMode: RepeatMode
                 switch playbackState.repeatMode {
                 case .off: nextMode = .all
@@ -456,7 +438,7 @@ final class YouTubeMusicController: MediaControllerProtocol {
                                       self.playbackState.artist == expectedArtist else { return }
                                 self.playbackState.artwork = data
                             }
-                        } catch { /* ignore */ }
+                        } catch { }
                     }
                 }
             }

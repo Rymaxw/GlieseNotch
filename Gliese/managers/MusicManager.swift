@@ -1,9 +1,3 @@
-//
-//  MusicManager.swift
-//  Gliese
-//
-//  Gliese Team
-//
 import AppKit
 import Combine
 import Defaults
@@ -16,21 +10,17 @@ let defaultImage: NSImage = .init(
 )!
 
 class MusicManager: ObservableObject {
-    // MARK: - Properties
     static let shared = MusicManager()
     private var cancellables = Set<AnyCancellable>()
     private var controllerCancellables = Set<AnyCancellable>()
     private var debounceIdleTask: Task<Void, Never>?
 
-    // Helper to check if macOS has removed support for NowPlayingController
     public private(set) var isNowPlayingDeprecated: Bool = false
     private let mediaChecker = MediaChecker()
 
-    // Active controller
     private var activeController: (any MediaControllerProtocol)?
     private let playbackClock = PlaybackClock()
 
-    // Published properties for UI
     @Published var songTitle: String = "I'm Handsome"
     @Published var artistName: String = "Me"
     @Published var albumArt: NSImage = defaultImage
@@ -59,7 +49,6 @@ class MusicManager: ObservableObject {
     private var artworkData: Data? = nil
     private var artworkGeneration = UUID()
 
-    // Store last values at the time artwork was changed
     private var lastArtworkTitle: String = "I'm Handsome"
     private var lastArtworkArtist: String = "Me"
     private var lastArtworkAlbum: String = "Self Love"
@@ -71,16 +60,13 @@ class MusicManager: ObservableObject {
     @Published var isTransitioning: Bool = false
     private var transitionWorkItem: DispatchWorkItem?
 
-    // MARK: - Initialization
     init() {
-        // Listen for changes to the default controller preference
         NotificationCenter.default.publisher(for: Notification.Name.mediaControllerChanged)
             .sink { [weak self] _ in
                 self?.setActiveControllerBasedOnPreference()
             }
             .store(in: &cancellables)
 
-        // Initialize deprecation check asynchronously
         Task { @MainActor in
             do {
                 self.isNowPlayingDeprecated = try await self.mediaChecker.checkDeprecationStatus()
@@ -90,7 +76,6 @@ class MusicManager: ObservableObject {
                 self.isNowPlayingDeprecated = false
             }
             
-            // Initialize the active controller after deprecation check
             self.setActiveControllerBasedOnPreference()
         }
     }
@@ -106,14 +91,11 @@ class MusicManager: ObservableObject {
         flipWorkItem?.cancel()
         transitionWorkItem?.cancel()
 
-        // Release active controller
         activeController?.stop()
         activeController = nil
     }
 
-    // MARK: - Setup Methods
     private func createController(for type: MediaControllerType) -> (any MediaControllerProtocol)? {
-        // Cleanup previous controller
         if activeController != nil {
             controllerCancellables.removeAll()
             activeController?.stop()
@@ -124,7 +106,6 @@ class MusicManager: ObservableObject {
 
         switch type {
         case .nowPlaying:
-            // Only create NowPlayingController if not deprecated on this macOS version
             if !self.isNowPlayingDeprecated {
                 newController = NowPlayingController()
             } else {
@@ -138,7 +119,6 @@ class MusicManager: ObservableObject {
             newController = YouTubeMusicController()
         }
 
-        // Set up state observation for the new controller
         if let controller = newController {
             controller.playbackStatePublisher
                 .receive(on: DispatchQueue.main)
@@ -170,19 +150,15 @@ class MusicManager: ObservableObject {
     }
 
     private func setActiveController(_ controller: any MediaControllerProtocol) {
-        // Cancel any existing flip animation
         flipWorkItem?.cancel()
 
-        // Set new active controller
         activeController = controller
         
         self.canFavoriteTrack = controller.supportsFavorite
 
-        // Get current state from active controller
         forceUpdate()
     }
 
-    // MARK: - Update Methods
     @MainActor
     func applyExternalSourceSnapshot(_ state: PlaybackState) {
         updateFromPlaybackState(state, fromExternalSelection: true)
@@ -210,7 +186,6 @@ class MusicManager: ObservableObject {
         let previousDuration = self.songDuration
         let previousTimestampDate = self.timestampDate
 
-        // Check for playback state changes (playing/paused)
         if state.isPlaying != self.isPlaying {
             NSLog("Playback state changed: \(state.isPlaying ? "Playing" : "Paused")")
             withAnimation(.smooth) {
@@ -223,61 +198,58 @@ class MusicManager: ObservableObject {
             }
         }
 
-        // Check for changes in track metadata using last artwork change values
         let titleChanged = state.title != self.lastArtworkTitle
         let artistChanged = state.artist != self.lastArtworkArtist
         let albumChanged = state.album != self.lastArtworkAlbum
         let bundleChanged = state.bundleIdentifier != self.lastArtworkBundleIdentifier
 
-        // Check for artwork changes
         let artworkChanged = state.artwork != nil && state.artwork != self.artworkData
         let hasContentChange = titleChanged || artistChanged || albumChanged || artworkChanged || bundleChanged
         let trackChanged = titleChanged || artistChanged || albumChanged || bundleChanged
 
-        // Handle artwork and visual transitions for changed content
         if hasContentChange {
             artworkGeneration = UUID()
             self.triggerFlipAnimation()
 
             if let artwork = state.artwork, let immediateImage = NSImage(data: artwork) {
                 self.usingAppIconForArtwork = false
-                self.albumArt = immediateImage
+                withAnimation(.smooth) {
+                    self.albumArt = immediateImage
+                }
                 if Defaults[.coloredSpectrogram] || Defaults[.playerColorTinting] || Defaults[.hudColorMode] == .albumArt {
                     self.calculateAverageColor()
                 }
             } else if trackChanged {
                 let appIcon = AppIconAsNSImage(for: state.bundleIdentifier)
                 usingAppIconForArtwork = appIcon != nil
-                albumArt = appIcon ?? defaultImage
-                avgColor = .white
-            }
-            if let artwork = state.artwork {
-                self.updateArtwork(artwork)
-            } else if state.artwork == nil {
-                // Try to use app icon if no artwork but track changed
-                if let appIconImage = AppIconAsNSImage(for: state.bundleIdentifier) {
-                    self.usingAppIconForArtwork = true
-                    self.updateAlbumArt(newAlbumArt: appIconImage)
+                if let appIcon {
+                    withAnimation(.smooth) {
+                        albumArt = appIcon
+                    }
+                    avgColor = .white
+                    if state.artwork == nil && (Defaults[.coloredSpectrogram] || Defaults[.hudColorMode] == .albumArt) {
+                        self.calculateAverageColor()
+                    }
+                } else {
+                    albumArt = defaultImage
+                    avgColor = .white
                 }
             }
             self.artworkData = state.artwork
 
             if hasContentChange {
-                // Update last artwork change values
                 self.lastArtworkTitle = state.title
                 self.lastArtworkArtist = state.artist
                 self.lastArtworkAlbum = state.album
                 self.lastArtworkBundleIdentifier = state.bundleIdentifier
             }
 
-            // Only update sneak peek if there's actual content and something changed
             if !state.title.isEmpty && !state.artist.isEmpty && state.isPlaying {
                 self.updateSneakPeek()
             }
 
         }
 
-        // Respect explicit playbackRate == 0 while playing (buffering/stalled) so PlaybackClock stays frozen until rate > 0.
         let effectiveRate = state.isPlaying ? max(0.0, state.playbackRate) : 0.0
         let timeChanged = state.currentTime != self.elapsedTime
         let durationChanged = state.duration != self.songDuration
@@ -316,7 +288,6 @@ class MusicManager: ObservableObject {
 
         if state.bundleIdentifier != self.bundleIdentifier {
             self.bundleIdentifier = state.bundleIdentifier
-            // Update volume control support from active controller
             self.volumeControlSupported = activeController?.supportsVolumeControl ?? false
         }
 
@@ -357,7 +328,6 @@ class MusicManager: ObservableObject {
                     rate: effectiveRate
                 ))
             } else {
-                // Paused or buffering (effectiveRate == 0): anchor position without advancing.
                 let clamped = validDuration.map { min(max(0.0, state.currentTime), $0) } ?? max(0.0, state.currentTime)
                 playbackClock.apply(PlaybackSnapshot(
                     positionSeconds: clamped,
@@ -382,7 +352,6 @@ class MusicManager: ObservableObject {
 
     func toggleFavoriteTrack() {
         guard canFavoriteTrack else { return }
-        // Toggle based on current state
         setFavorite(!isFavoriteTrack)
     }
 
@@ -424,12 +393,6 @@ class MusicManager: ObservableObject {
         }
     }
 
-    /// Placeholder dislike function
-    func dislikeCurrentTrack() {
-        setFavorite(false)
-    }
-
-    // MARK: - Lyrics
     private func normalizedQuery(_ string: String) -> String {
         string
             .folding(options: .diacriticInsensitive, locale: .current)
@@ -447,7 +410,6 @@ class MusicManager: ObservableObject {
             return
         }
 
-        // LRCLIB simple search (no auth): https://lrclib.net/api/search?track_name=...&artist_name=...
         let urlString = "https://lrclib.net/api/search?track_name=\(encodedTitle)&artist_name=\(encodedArtist)"
         guard let url = URL(string: urlString) else {
             self.currentLyrics = ""
@@ -463,7 +425,6 @@ class MusicManager: ObservableObject {
             }
             if let jsonArray = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
                let first = jsonArray.first {
-                // Prefer plain lyrics (syncedLyrics may also be present)
                 let plain = (first["plainLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let synced = (first["syncedLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let resolved = plain.isEmpty ? synced : plain
@@ -486,12 +447,10 @@ class MusicManager: ObservableObject {
         }
     }
 
-    // MARK: - Synced lyrics helpers
     private func parseLRC(_ lrc: String) -> [(time: Double, text: String)] {
         var result: [(Double, String)] = []
         lrc.split(separator: "\n").forEach { lineSub in
             let line = String(lineSub)
-            // Match [mm:ss.xx] or [m:ss]
             let pattern = #"\[(\d{1,2}):(\d{2})(?:\.(\d{1,2}))?\]"#
             guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
             let nsLine = line as NSString
@@ -516,7 +475,6 @@ class MusicManager: ObservableObject {
 
     func lyricLine(at elapsed: Double) -> String {
         guard !syncedLyrics.isEmpty else { return currentLyrics }
-        // Binary search for last line with time <= elapsed
         var low = 0
         var high = syncedLyrics.count - 1
         var idx = 0
@@ -533,10 +491,8 @@ class MusicManager: ObservableObject {
     }
 
     private func triggerFlipAnimation() {
-        // Cancel any existing animation
         flipWorkItem?.cancel()
 
-        // Create a new animation
         let workItem = DispatchWorkItem { [weak self] in
             self?.isFlipping = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
@@ -546,21 +502,6 @@ class MusicManager: ObservableObject {
 
         flipWorkItem = workItem
         DispatchQueue.main.async(execute: workItem)
-    }
-
-    private func updateArtwork(_ artworkData: Data) {
-        let generation = artworkGeneration
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
-
-            if let artworkImage = NSImage(data: artworkData) {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.artworkGeneration == generation else { return }
-                    self.usingAppIconForArtwork = false
-                    self.updateAlbumArt(newAlbumArt: artworkImage)
-                }
-            }
-        }
     }
 
     private func updateIdleState(state: Bool) {
@@ -579,19 +520,6 @@ class MusicManager: ObservableObject {
         }
     }
 
-    private var workItem: DispatchWorkItem?
-
-    func updateAlbumArt(newAlbumArt: NSImage) {
-        workItem?.cancel()
-        withAnimation(.smooth) {
-            self.albumArt = newAlbumArt
-            if Defaults[.coloredSpectrogram] || Defaults[.hudColorMode] == .albumArt {
-                self.calculateAverageColor()
-            }
-        }
-    }
-
-    // MARK: - Playback Position Estimation
     public func estimatedPlaybackPosition(at date: Date = Date()) -> TimeInterval {
         if let clockPosition = playbackClock.position() {
             return clockPosition
@@ -626,7 +554,6 @@ class MusicManager: ObservableObject {
         }
     }
 
-    // MARK: - Public Methods for controlling playback
     func playPause() {
         Task { @MainActor in
             if await GlieseMultiSourceMediaManager.shared.executeCommand(.togglePlayPause) {
@@ -735,7 +662,6 @@ class MusicManager: ObservableObject {
     }
 
     func forceUpdate() {
-        // Request immediate update from the active controller
         Task { [weak self] in
             if self?.activeController?.isActive() == true {
                 if let youtubeController = self?.activeController as? YouTubeMusicController {
@@ -749,7 +675,6 @@ class MusicManager: ObservableObject {
     
     
     func syncVolumeFromActiveApp() async {
-        // Check if bundle identifier is valid and if the app is actually running
         guard let bundleID = bundleIdentifier, !bundleID.isEmpty,
               NSWorkspace.shared.runningApplications.contains(where: { $0.bundleIdentifier == bundleID }) else { return }
         
@@ -765,7 +690,6 @@ class MusicManager: ObservableObject {
             end tell
             """
         } else {
-            // For unsupported apps, don't sync volume
             return
         }
         

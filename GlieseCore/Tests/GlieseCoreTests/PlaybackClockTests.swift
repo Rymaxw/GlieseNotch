@@ -21,7 +21,7 @@ struct PlaybackClockTests {
         #expect(clock.position() == 30)
 
         fake = 102.0
-        #expect(clock.position() == 30) // paused holds
+        #expect(clock.position() == 30)
 
         #expect(clock.apply(PlaybackSnapshot(positionSeconds: 30, durationSeconds: 200, playing: true, rate: 1.0)))
         fake = 103.5
@@ -59,7 +59,7 @@ struct PlaybackClockTests {
         var fake = 0.0
         let clock = PlaybackClock(now: { fake })
         #expect(clock.apply(PlaybackSnapshot(positionSeconds: 95, durationSeconds: 100, playing: true)))
-        fake = 60.0 // long drift, duration still bounds it
+        fake = 60.0
         #expect(clock.position() == 100)
 
         var fake2 = 0.0
@@ -88,7 +88,6 @@ struct PlaybackClockTests {
         let clock = PlaybackClock(now: { fake })
         #expect(clock.apply(PlaybackSnapshot(positionSeconds: 10, durationSeconds: 100, playing: true)))
         fake = 3.0
-        // in-flight snapshot without position must not reset to zero
         #expect(clock.apply(PlaybackSnapshot(positionSeconds: nil, durationSeconds: 100, playing: true)))
         fake = 4.0
         #expect(clock.position() == 14)
@@ -112,7 +111,7 @@ struct PlaybackClockTests {
         var fake = 1000.0
         let clock = PlaybackClock(now: { fake })
         #expect(clock.apply(PlaybackSnapshot(positionSeconds: 100, durationSeconds: 300, playing: true)))
-        fake = 900.0 // simulated wake: monotonic source reset backward
+        fake = 900.0
         #expect(clock.apply(PlaybackSnapshot(positionSeconds: 200, durationSeconds: 300, playing: true)))
         fake = 905.0
         #expect(clock.position() == 205)
@@ -134,21 +133,17 @@ struct PlaybackClockTests {
         let clock = PlaybackClock(now: { fake })
         #expect(clock.apply(PlaybackSnapshot(positionSeconds: 10.0, durationSeconds: 200.0, playing: true, rate: 1.0)))
 
-        // Advance 25s, then pause at 35s
         fake = 75.0
         #expect(clock.position() == 35.0)
         #expect(clock.apply(PlaybackSnapshot(positionSeconds: 35.0, durationSeconds: 200.0, playing: false, rate: 0.0)))
 
-        // Wait 120s while paused -> position stays pinned at 35s
         fake = 195.0
         #expect(clock.position() == 35.0)
 
-        // Resume at 35s with rate 1.0 -> 4.5s later should be 39.5s (no pause-duration leak)
         #expect(clock.apply(PlaybackSnapshot(positionSeconds: 35.0, durationSeconds: 200.0, playing: true, rate: 1.0)))
         fake = 199.5
         #expect(clock.position() == 39.5)
 
-        // Track change re-anchors cleanly to 0 with new duration
         #expect(clock.apply(PlaybackSnapshot(positionSeconds: 0.0, durationSeconds: 180.0, playing: true, rate: 1.0)))
         #expect(clock.position() == 0.0)
         fake = 202.0
@@ -160,19 +155,15 @@ struct PlaybackClockTests {
         var fake = 10.0
         let clock = PlaybackClock(now: { fake })
 
-        // Track begins buffering at 0.0 with playing=true, explicit rate=0.0
         #expect(clock.apply(PlaybackSnapshot(positionSeconds: 0.0, durationSeconds: 201.0, playing: true, rate: 0.0)))
         #expect(clock.position() == 0.0)
 
-        // 1.5s of network buffering passes -> position must stay pinned at 0.0 (no early head-start)
         fake = 11.5
         #expect(clock.position() == 0.0)
 
-        // Buffering finishes and audio actually starts (rate transitions 0.0 -> 1.0 at position 0.0)
         #expect(clock.apply(PlaybackSnapshot(positionSeconds: 0.0, durationSeconds: 201.0, playing: true, rate: 1.0)))
         #expect(clock.position() == 0.0)
 
-        // 15.1s of actual playback passes -> position is exactly 15.1s (not 16.6s!)
         fake = 26.6
         #expect(abs((clock.position() ?? -1) - 15.1) < 0.0001)
     }

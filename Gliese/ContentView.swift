@@ -1,11 +1,3 @@
-//
-//  ContentView.swift
-//  Gliese
-//
-//  Created by Harsh Vardhan Goswami  on 02/08/24
-//  Modified by Richard Kunkli on 24/08/2024.
-//
-
 import AVFoundation
 import Combine
 import Defaults
@@ -36,7 +28,6 @@ struct ContentView: View {
 
     @Default(.showNotHumanFace) var showNotHumanFace
 
-    // Shared interactive spring for movement/resizing to avoid conflicting animations
     private let animationSpring = Animation.interactiveSpring(response: 0.38, dampingFraction: 0.8, blendDuration: 0)
 
     private let extendedHoverPadding: CGFloat = 30
@@ -82,7 +73,6 @@ struct ContentView: View {
     }
 
     var body: some View {
-        // Calculate scale based on gesture progress only
         let gestureScale: CGFloat = {
             guard gestureProgress != 0 else { return 1.0 }
             let scaleFactor = 1.0 + gestureProgress * 0.01
@@ -198,11 +188,6 @@ struct ContentView: View {
                             }
                         }
                         .keyboardShortcut(KeyEquivalent(","), modifiers: .command)
-                        //                    Button("Edit") { // Doesnt work....
-                        //                        let dn = DynamicNotch(content: EditPanelView())
-                        //                        dn.toggle()
-                        //                    }
-                        //                    .keyboardShortcut("E", modifiers: .command)
                     }
                 if vm.chinHeight > 0 {
                     Rectangle()
@@ -303,7 +288,6 @@ struct ContentView: View {
                               .padding(.leading, 4)
                               .padding(.trailing, 8)
                           }
-                          // Standard sneak peek music
                           else if coordinator.sneakPeek.type == .music {
                               if vm.notchState == .closed && !vm.hideOnClosed && Defaults[.sneakPeekStyles] == .standard {
                                   HStack(alignment: .center, spacing: 6) {
@@ -414,7 +398,6 @@ struct ContentView: View {
                 .overlay(
                     HStack(alignment: .center, spacing: 0) {
                         if isSneakPeekActive {
-                            // Left wing: Song title
                             HStack(spacing: 0) {
                                 MarqueeText(
                                     .constant(musicManager.songTitle),
@@ -431,10 +414,8 @@ struct ContentView: View {
                             .frame(width: wingWidth, alignment: .leading)
                             .transition(.opacity)
 
-                            // Center hardware notch spacer
                             Spacer(minLength: baseCenterWidth)
 
-                            // Right wing: Artist name
                             HStack(spacing: 0) {
                                 Spacer(minLength: 0)
                                 Text(musicManager.artistName)
@@ -516,8 +497,6 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Hover Management
-
     private func handleHover(_ hovering: Bool) {
         if coordinator.firstLaunch { return }
         hoverTask?.cancel()
@@ -564,8 +543,6 @@ struct ContentView: View {
             }
         }
     }
-
-    // MARK: - Gesture Handling
 
     private func handleDownGesture(translation: CGFloat, phase: NSEvent.Phase) {
         guard vm.notchState == .closed else { return }

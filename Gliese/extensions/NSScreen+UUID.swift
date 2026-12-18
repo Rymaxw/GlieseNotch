@@ -1,15 +1,7 @@
-//
-//  NSScreen+UUID.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import AppKit
 import CoreGraphics
 
 extension NSScreen {
-    /// Returns a persistent UUID for this display
     var displayUUID: String? {
         guard let number = deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
             return nil
@@ -22,18 +14,15 @@ extension NSScreen {
         return uuidString
     }
     
-    /// Find a screen by its UUID
     @MainActor static func screen(withUUID uuid: String) -> NSScreen? {
         return NSScreenUUIDCache.shared.screen(forUUID: uuid)
     }
     
-    /// Get UUID to NSScreen mapping for all screens
     @MainActor static var screensByUUID: [String: NSScreen] {
         return NSScreenUUIDCache.shared.allScreens
     }
 }
 
-/// Cache for UUID to NSScreen mappings to avoid repeated lookups
 @MainActor
 final class NSScreenUUIDCache {
     static let shared = NSScreenUUIDCache()

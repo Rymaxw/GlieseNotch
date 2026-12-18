@@ -55,7 +55,6 @@ public struct SourceCoordinator: Equatable {
     public private(set) var selected: SourceID?
     public private(set) var playing: Set<SourceID> = []
     public private(set) var paused: Set<SourceID> = []
-    /// Arrival order of last start events, newest last; drives "newest trusted start" tie-breaks.
     private var startOrder: [SourceID] = []
     public private(set) var ambiguous = false
     public private(set) var revision = 0
@@ -90,7 +89,6 @@ public struct SourceCoordinator: Equatable {
             ambiguous = false
             revision += 1
         } else {
-            // leaving manual: live tracking is stale, let auto re-learn from incoming events
             selected = nil
             playing = []
             paused = []

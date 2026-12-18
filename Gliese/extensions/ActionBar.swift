@@ -1,10 +1,3 @@
-//
-//  ActionBar.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 
 extension View {

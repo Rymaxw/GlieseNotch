@@ -1,10 +1,3 @@
-//
-//  WelcomeView.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 import SwiftUIIntrospect
 

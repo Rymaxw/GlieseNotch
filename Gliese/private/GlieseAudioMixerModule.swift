@@ -181,14 +181,14 @@ final class GlieseAudioMixerManager: ObservableObject {
     static let shared = GlieseAudioMixerManager()
 
     struct OutputDeviceItem: Identifiable, Equatable {
-        let id: String // UID
+        let id: String
         let objectID: AudioObjectID
         let name: String
         let isSystemDefault: Bool
     }
 
     struct AppMixerItem: Identifiable, Equatable {
-        let id: String // bundleIdentifier
+        let id: String
         var displayName: String
         var icon: NSImage?
         var pids: [Int32]
@@ -220,9 +220,7 @@ final class GlieseAudioMixerManager: ObservableObject {
     private var tokenFence = AudioMixerPolicy.EngineTokenFence()
     private var refreshTimer: Timer?
 
-    private init() {
-        refreshInventory()
-    }
+    private init() {}
 
     func startMonitoring() {
         refreshInventory()
@@ -336,7 +334,6 @@ final class GlieseAudioMixerManager: ObservableObject {
             )
         }
 
-        // Stop engines for apps that quit
         let activeBundles = Set(nextItems.map(\.id))
         for (bundleID, engine) in activeEngines where !activeBundles.contains(bundleID) {
             engine.stop()
@@ -345,8 +342,6 @@ final class GlieseAudioMixerManager: ObservableObject {
 
         appItems = nextItems
     }
-
-    // MARK: - Engine Synchronization
 
     private func applyEngineState(for bundleID: String) {
         guard let idx = appItems.firstIndex(where: { $0.id == bundleID }),
@@ -420,8 +415,6 @@ final class GlieseAudioMixerManager: ObservableObject {
             activeEngines[bundleID] = newEngine
         }
     }
-
-    // MARK: - CoreAudio Discovery Helpers
 
     private static let responsibilityPIDFunc: (@convention(c) (pid_t) -> pid_t)? = {
         guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else {
@@ -522,7 +515,6 @@ final class GlieseAudioMixerManager: ObservableObject {
             }
         }
 
-        // Ensure running primary media apps (Spotify, Brave, Safari) appear even when paused
         let pinnedMediaBundles = [
             MediaControlPolicy.spotifyBundleID,
             MediaControlPolicy.braveBundleID,
@@ -718,7 +710,7 @@ final class GlieseAudioMixerManager: ObservableObject {
         let status = withUnsafeMutablePointer(to: &unmanaged) { ptr in
             AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, ptr)
         }
-        guard status == noErr, let cfStr = unmanaged?.takeUnretainedValue() else {
+        guard status == noErr, let cfStr = unmanaged?.takeRetainedValue() else {
             return nil
         }
         return cfStr as String
@@ -742,8 +734,6 @@ final class GlieseAudioMixerManager: ObservableObject {
         return values
     }
 }
-
-// MARK: - Notch Mixer Tab View
 
 struct GlieseMixerView: View {
     @ObservedObject var mixer = GlieseAudioMixerManager.shared

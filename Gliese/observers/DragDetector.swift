@@ -1,16 +1,7 @@
-//
-//  DragDetector.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Cocoa
 import UniformTypeIdentifiers
 
 final class DragDetector {
-
-    // MARK: - Callbacks
 
     typealias VoidCallback = () -> Void
     typealias PositionCallback = (_ globalPoint: CGPoint) -> Void
@@ -36,9 +27,6 @@ final class DragDetector {
         self.notchRegion = notchRegion
     }
 
-    // MARK: - Private Helpers
-    
-    /// Checks if the drag pasteboard contains valid content types that can be dropped on the shelf
     private func hasValidDragContent() -> Bool {
         let validTypes: [NSPasteboard.PasteboardType] = [
             .fileURL,
@@ -51,7 +39,6 @@ final class DragDetector {
     func startMonitoring() {
         stopMonitoring()
 
-        // Track pasteboard to detect content drag
         mouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] _ in
             guard let self = self else { return }
             self.pasteboardChangeCount = self.dragPasteboard.changeCount
@@ -60,24 +47,20 @@ final class DragDetector {
             self.hasEnteredNotchRegion = false
         }
 
-        // Track drag movement and notch region intersection
         mouseDraggedMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged]) { [weak self] event in
             guard let self = self else { return }
             guard self.isDragging else { return }
 
             let newContent = self.dragPasteboard.changeCount != self.pasteboardChangeCount
             
-            // Detect if actual content is being dragged AND it's valid content
             if newContent && !self.isContentDragging && self.hasValidDragContent() {
                 self.isContentDragging = true
             }
 
-            // Only process position when content is being dragged
             if self.isContentDragging {
                 let mouseLocation = NSEvent.mouseLocation
                 self.onDragMove?(mouseLocation)
                 
-                // Track notch region entry/exit
                 let containsMouse = self.notchRegion.contains(mouseLocation)
                 if containsMouse && !self.hasEnteredNotchRegion {
                     self.hasEnteredNotchRegion = true

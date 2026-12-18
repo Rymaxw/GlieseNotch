@@ -35,8 +35,6 @@ final class XPCHelperClient: NSObject {
         stopMonitoringAccessibilityAuthorization()
     }
     
-    // MARK: - Connection Management (Main Actor Isolated)
-    
     @MainActor
     private func ensureRemoteService() -> RemoteXPCService<BoringNotchXPCHelperProtocol> {
         if let existing = remoteService {
@@ -87,14 +85,11 @@ final class XPCHelperClient: NSObject {
         )
     }
 
-    // MARK: - Monitoring
     nonisolated func startMonitoringAccessibilityAuthorization(every interval: TimeInterval = 3.0) {
-        // Ensure only one monitor exists
         stopMonitoringAccessibilityAuthorization()
         monitoringTask = Task.detached { [weak self] in
             guard let self = self else { return }
             while !Task.isCancelled {
-                // Call the helper method periodically which will notify on change
                 _ = await self.isAccessibilityAuthorized()
                 do {
                     try await Task.sleep(for: .seconds(interval))
@@ -116,12 +111,9 @@ final class XPCHelperClient: NSObject {
         remoteService = nil
     }
 
-    // Expose whether the client is actively monitoring (useful for tests/debug)
     var isMonitoring: Bool {
         return monitoringTask != nil
     }
-    
-    // MARK: - Accessibility
     
     nonisolated func requestAccessibilityAuthorization() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
@@ -154,8 +146,6 @@ final class XPCHelperClient: NSObject {
         }
         return isTrusted
     }
-    
-    // MARK: - Keyboard Brightness
     
     nonisolated func isKeyboardBrightnessAvailable() async -> Bool {
         do {
@@ -202,8 +192,6 @@ final class XPCHelperClient: NSObject {
             return false
         }
     }
-    
-    // MARK: - Screen Brightness
     
     nonisolated func isScreenBrightnessAvailable() async -> Bool {
         do {

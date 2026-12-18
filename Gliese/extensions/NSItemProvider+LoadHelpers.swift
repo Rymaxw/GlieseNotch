@@ -1,11 +1,3 @@
-//
-//  NSItemProvider+LoadHelpers.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
-
 import AppKit
 import Foundation
 import UniformTypeIdentifiers
@@ -17,7 +9,6 @@ extension NSItemProvider {
     }
 
     
-    /// Detects if this is a file dragged from the filesystem
     func extractFileURL() async -> URL? {
         if hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
             return await loadFileURL(typeIdentifier: UTType.fileURL.identifier)
@@ -25,7 +16,6 @@ extension NSItemProvider {
         return nil
     }
     
-    /// Loads raw data for the given type identifier
     func loadData() async -> Data? {
         NSLog(String(describing: self.registeredTypeIdentifiers))
         guard hasItemConformingToTypeIdentifier(UTType.data.identifier) else { return nil }
@@ -47,11 +37,9 @@ extension NSItemProvider {
                     let folderURL = url.deletingLastPathComponent()
 
                     do {
-                        // Delete the file first
                         try fileManager.removeItem(at: url)
                         print("Deleted file: \(url.path)")
 
-                        // Check folder contents
                         let contents = try fileManager.contentsOfDirectory(atPath: folderURL.path)
                         if contents.isEmpty {
                             try fileManager.removeItem(at: folderURL)
@@ -74,11 +62,9 @@ extension NSItemProvider {
         }
     }
 
-    /// Attempts to extract a URL (web link) from the provider
     func extractURL() async -> URL? {
         if self.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
             if let url = await loadURL(typeIdentifier: UTType.url.identifier) {
-                //Validate URL
                 guard url.scheme != nil else { return nil }
                 return url
             }
@@ -99,7 +85,6 @@ extension NSItemProvider {
         return nil
     }
 
-    /// Loads a file URL from the provider for the given type identifier.
     func loadFileURL(typeIdentifier: String) async -> URL? {
         await withCheckedContinuation { (cont: CheckedContinuation<URL?, Never>) in
             self.loadItem(forTypeIdentifier: typeIdentifier, options: nil) { item, error in
@@ -110,7 +95,6 @@ extension NSItemProvider {
                 }
                 var resolvedURL: URL?
                 if let url = item as? URL {
-                    // Direct URL provided
                     resolvedURL = url
                 } else if let data = item as? Data {
                     // Some providers hand out a UTF-8 file URL string, others a bookmark. Prefer parsing string first.
@@ -118,12 +102,10 @@ extension NSItemProvider {
                         if let url = URL(string: string) {
                             resolvedURL = url
                         } else if string.hasPrefix("/") {
-                            // Plain file system path
                             resolvedURL = URL(fileURLWithPath: string)
                         }
                     }
                     if resolvedURL == nil {
-                        // Fallback: try treating the data as a bookmark
                         let bookmark = Bookmark(data: data)
                         resolvedURL = bookmark.resolveURL()
                     }
@@ -139,7 +121,6 @@ extension NSItemProvider {
         }
     }
 
-    /// Loads a URL from the provider for the given type identifier.
     func loadURL(typeIdentifier: String) async -> URL? {
         await withCheckedContinuation { (cont: CheckedContinuation<URL?, Never>) in
             self.loadItem(forTypeIdentifier: typeIdentifier, options: nil) { item, error in
@@ -176,7 +157,6 @@ extension NSItemProvider {
         }
     }
 
-    /// Loads text from the provider for the given type identifier.
     func loadText(typeIdentifier: String) async -> String? {
         await withCheckedContinuation { (cont: CheckedContinuation<String?, Never>) in
             self.loadItem(forTypeIdentifier: typeIdentifier, options: nil) { item, error in

@@ -1,10 +1,3 @@
-//
-//  drop.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 import SwiftUI
 
@@ -23,7 +16,5 @@ public class BoringAnimations {
             Animation.timingCurve(0.16, 1, 0.3, 1, duration: 0.7)
         }
     }
-    
-    // TODO: Move all animations to this file
     
 }

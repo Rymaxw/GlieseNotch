@@ -1,10 +1,3 @@
-//
-//  BoringViewCoordinator.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import AppKit
 import Combine
 import Defaults
@@ -83,10 +76,8 @@ class BoringViewCoordinator: ObservableObject {
     
     @Default(.hudReplacement) var hudReplacement: Bool
     
-    // Legacy storage for migration
     @AppStorage("preferred_screen_name") private var legacyPreferredScreenName: String?
     
-    // New UUID-based storage
     @AppStorage("preferred_screen_uuid") var preferredScreenUUID: String? {
         didSet {
             if let uuid = preferredScreenUUID {
@@ -103,27 +94,21 @@ class BoringViewCoordinator: ObservableObject {
     private var hudReplacementCancellable: AnyCancellable?
 
     private init() {
-        // Perform migration from name-based to UUID-based storage
         if preferredScreenUUID == nil, let legacyName = legacyPreferredScreenName {
-            // Try to find screen by name and migrate to UUID
             if let screen = NSScreen.screens.first(where: { $0.localizedName == legacyName }),
                let uuid = screen.displayUUID {
                 preferredScreenUUID = uuid
                 NSLog("✅ Migrated display preference from name '\(legacyName)' to UUID '\(uuid)'")
             } else {
-                // Fallback to main screen if legacy screen not found
                 preferredScreenUUID = NSScreen.main?.displayUUID
                 NSLog("⚠️ Could not find display named '\(legacyName)', falling back to main screen")
             }
-            // Clear legacy value after migration
             legacyPreferredScreenName = nil
         } else if preferredScreenUUID == nil {
-            // No legacy value, use main screen
             preferredScreenUUID = NSScreen.main?.displayUUID
         }
         
         selectedScreenUUID = preferredScreenUUID ?? NSScreen.main?.displayUUID ?? ""
-        // Observe changes to accessibility authorization and react accordingly
         accessibilityObserver = NotificationCenter.default.addObserver(
             forName: Notification.Name.accessibilityAuthorizationChanged,
             object: nil,
@@ -139,7 +124,6 @@ class BoringViewCoordinator: ObservableObject {
             }
         }
 
-        // Observe changes to hudReplacement
         hudReplacementCancellable = Defaults.publisher(.hudReplacement)
             .sink { [weak self] change in
                 Task { @MainActor in
@@ -211,7 +195,6 @@ class BoringViewCoordinator: ObservableObject {
     ) {
         sneakPeekDuration = duration
         if type != .music {
-            // close()
             if !Defaults[.hudReplacement] {
                 return
             }
@@ -233,7 +216,6 @@ class BoringViewCoordinator: ObservableObject {
     private var sneakPeekDuration: TimeInterval = 1.5
     private var sneakPeekTask: Task<Void, Never>?
 
-    // Helper function to manage sneakPeek timer using Swift Concurrency
     private func scheduleSneakPeekHide(after duration: TimeInterval) {
         sneakPeekTask?.cancel()
 

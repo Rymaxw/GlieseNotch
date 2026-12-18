@@ -1,10 +1,3 @@
-//
-//  SparkleView.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 import AppKit
 
@@ -37,7 +30,7 @@ class SparkleNSView: NSView {
         cell.scale = 0.2
         cell.scaleRange = 0.1
         cell.alphaSpeed = -0.5
-        cell.yAcceleration = 10 // Add a slight downward motion
+        cell.yAcceleration = 10
         
         emitterLayer.emitterCells = [cell]
         
@@ -54,11 +47,7 @@ class SparkleNSView: NSView {
         emitterLayer.emitterSize = self.bounds.size
         emitterLayer.emitterPosition = CGPoint(x: bounds.width / 2, y: bounds.height / 2)
         
-        // Adjust birth rate based on view size
-        let area = bounds.width * bounds.height
-        let baseBirthRate: Float = 50
-        let adjustedBirthRate = 20 // Assuming 200x200 as base size
-        emitterLayer.emitterCells?.first?.birthRate = Float(adjustedBirthRate)
+        emitterLayer.emitterCells?.first?.birthRate = 20
     }
     
     override func setFrameSize(_ newSize: NSSize) {

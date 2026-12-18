@@ -11,7 +11,6 @@ struct SystemMetricsCalculatorTests {
         let first = meter.record(CPUTickSample(user: 1000, system: 500, idle: 8500, nice: 0))
         #expect(first == .collecting)
 
-        // Second sample: +200 user, +100 system, +700 idle => 30% total usage
         let second = meter.record(CPUTickSample(user: 1200, system: 600, idle: 9200, nice: 0))
         if case .available(let total, let user, let system) = second {
             #expect(abs(total - 30.0) < 0.001)
@@ -21,20 +20,15 @@ struct SystemMetricsCalculatorTests {
             Issue.record("Expected .available")
         }
 
-        // Counter reset after wake (lower tick values) -> re-anchors and returns .collecting
         let reset = meter.record(CPUTickSample(user: 100, system: 50, idle: 850, nice: 0))
         #expect(reset == .collecting)
     }
 
     @Test("MemorySnapshot uses host pageSizeBytes and never double-counts compressed or cached pages")
     func memoryCalculation() {
-        let pageSize: UInt64 = 16384 // 16 KiB on Apple Silicon
-        let totalRAM: UInt64 = 8 * 1024 * 1024 * 1024 // 8 GiB
+        let pageSize: UInt64 = 16384
+        let totalRAM: UInt64 = 8 * 1024 * 1024 * 1024
 
-        // 200,000 internal pages (20,000 purgeable) -> 180,000 app pages
-        // 60,000 wired pages
-        // 22,144 compressor pages
-        // Total used pages = 180,000 + 60,000 + 22,144 = 262,144 pages = 4 GiB (50% of 8 GiB)
         let pages = VMPageCounts(
             internalPages: 200_000,
             purgeablePages: 20_000,

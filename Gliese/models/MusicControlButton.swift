@@ -1,10 +1,3 @@
-//
-//  MusicControlButton.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Defaults
 
 enum MusicControlButton: String, CaseIterable, Identifiable, Codable, Defaults.Serializable {

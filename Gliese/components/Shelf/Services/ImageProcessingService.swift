@@ -1,10 +1,3 @@
-//
-//  ImageProcessingService.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 import AppKit
 import CoreImage
@@ -14,7 +7,6 @@ import PDFKit
 import UniformTypeIdentifiers
 import ImageIO
 
-/// Options for image conversion
 struct ImageConversionOptions {
     enum ImageFormat {
         case png, jpeg, heic, tiff, bmp
@@ -41,12 +33,11 @@ struct ImageConversionOptions {
     }
     
     let format: ImageFormat
-    let compressionQuality: Double // 0.0 to 1.0, only applies to JPEG/HEIC
-    let maxDimension: CGFloat? // Max width or height, nil for no scaling
+    let compressionQuality: Double
+    let maxDimension: CGFloat?
     let removeMetadata: Bool
 }
 
-/// Service for processing images (background removal, conversion, PDF creation)
 @MainActor
 final class ImageProcessingService {
     static let shared = ImageProcessingService()
@@ -54,9 +45,6 @@ final class ImageProcessingService {
     private init() {}
     private let ciContext = CIContext(options: nil)
     
-    // MARK: - Remove Background
-    
-    /// Removes the background from an image using Vision framework
     func removeBackground(from url: URL) async throws -> URL? {
         guard let inputImage = NSImage(contentsOf: url) else {
             throw ImageProcessingError.invalidImage
@@ -81,7 +69,6 @@ final class ImageProcessingService {
         
         let processedImage = NSImage(cgImage: output, size: inputImage.size)
         
-        // Create temporary file
         let originalName = url.deletingPathExtension().lastPathComponent
         let newName = "\(originalName)_no_bg.png"
         
@@ -121,24 +108,18 @@ final class ImageProcessingService {
         return result
     }
     
-    // MARK: - Convert Image
-    
-    /// Converts an image with specified options
     func convertImage(from url: URL, options: ImageConversionOptions) async throws -> URL? {
         guard var inputImage = NSImage(contentsOf: url) else {
             throw ImageProcessingError.invalidImage
         }
         
-        // Scale image if needed
         if let maxDim = options.maxDimension {
             inputImage = scaleImage(inputImage, maxDimension: maxDim)
         }
         
-        // Get image data based on format
         let imageData: Data?
         
         if options.removeMetadata {
-            // Create new image without metadata
             guard let cgImage = inputImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
                 throw ImageProcessingError.invalidImage
             }
@@ -153,7 +134,6 @@ final class ImageProcessingService {
             throw ImageProcessingError.conversionFailed
         }
         
-        // Create temporary file
         let originalName = url.deletingPathExtension().lastPathComponent
         let newName = "\(originalName)_converted.\(options.format.fileExtension)"
         
@@ -188,7 +168,6 @@ final class ImageProcessingService {
         case .bmp:
             return bitmap.representation(using: .bmp, properties: [:])
         case .heic:
-            // HEIC requires using CIContext
             guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
                 return nil
             }
@@ -211,7 +190,7 @@ final class ImageProcessingService {
 
         let srcMax = max(srcCG.width, srcCG.height)
         if CGFloat(srcMax) <= maxDimension {
-            return image // no downscaling needed
+            return image
         }
 
         let scale = maxDimension / CGFloat(srcMax)
@@ -226,11 +205,9 @@ final class ImageProcessingService {
             return image
         }
 
-        // Preserve the source color space for exact color matching
         let colorSpace = srcCG.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
         let ciContext = CIContext(options: [.workingColorSpace: colorSpace])
 
-        // Render using the CIContext with matching color space
         guard let dstCG = ciContext.createCGImage(output, from: output.extent, format: .RGBA8, colorSpace: colorSpace) else {
             return image
         }
@@ -238,9 +215,6 @@ final class ImageProcessingService {
         return NSImage(cgImage: dstCG, size: NSSize(width: dstCG.width, height: dstCG.height))
     }
     
-    // MARK: - Create PDF
-    
-    /// Creates a PDF from multiple image URLs
     func createPDF(from imageURLs: [URL], outputName: String? = nil) async throws -> URL? {
         guard !imageURLs.isEmpty else {
             throw ImageProcessingError.noImagesProvided
@@ -263,7 +237,6 @@ final class ImageProcessingService {
             throw ImageProcessingError.pdfCreationFailed
         }
         
-        // Create temporary file
         let name = outputName ?? "images_\(Date().timeIntervalSince1970).pdf"
         let pdfName = name.hasSuffix(".pdf") ? name : "\(name).pdf"
         
@@ -280,9 +253,6 @@ final class ImageProcessingService {
         return tempURL
     }
     
-    // MARK: - Helper Methods
-    
-    /// Checks if a URL is an image file
     func isImageFile(_ url: URL) -> Bool {
         guard let contentType = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType else {
             return false
@@ -290,8 +260,6 @@ final class ImageProcessingService {
         return contentType.conforms(to: .image)
     }
 }
-
-// MARK: - Errors
 
 enum ImageProcessingError: LocalizedError {
     case invalidImage

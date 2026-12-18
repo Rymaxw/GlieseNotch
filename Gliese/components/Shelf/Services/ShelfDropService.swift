@@ -1,10 +1,3 @@
-//
-//  ShelfDropService.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import AppKit
 import Foundation
 import UniformTypeIdentifiers

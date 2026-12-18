@@ -1,61 +1,88 @@
-//
-//  ThumbnailService.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 import AppKit
+import GlieseCore
 import QuickLookThumbnailing
 import UniformTypeIdentifiers
 
 actor ThumbnailService {
     static let shared = ThumbnailService()
 
-    private var cache: [String: NSImage] = [:]
-    private var pendingRequests: [String: Task<NSImage?, Never>] = [:]
+    private struct CacheKey: Hashable {
+        let path: String
+        let width: CGFloat
+        let height: CGFloat
+
+        init(url: URL, size: CGSize) {
+            self.path = url.standardizedFileURL.path
+            self.width = size.width
+            self.height = size.height
+        }
+    }
+
+    private var cache: [(key: CacheKey, image: NSImage)] = []
+    private var pendingRequests: [CacheKey: Task<NSImage?, Never>] = [:]
     private let thumbnailGenerator = QLThumbnailGenerator.shared
 
     private init() {}
-    
+
     func thumbnail(for url: URL, size: CGSize) async -> NSImage? {
-        let cacheKey = "\(url.path)_\(size.width)x\(size.height)"
-        
-        if let cached = cache[cacheKey] {
-            return cached
+        let cacheKey = CacheKey(url: url, size: size)
+
+        if let index = cache.firstIndex(where: { $0.key == cacheKey }) {
+            let entry = cache.remove(at: index)
+            cache.append(entry)
+            return entry.image
         }
-        
+
         if let pending = pendingRequests[cacheKey] {
             return await pending.value
         }
-        
+
         let task = Task<NSImage?, Never> {
-            let thumbnail = await generateQuickLookThumbnail(for: url, size: size)
-            if let thumbnail = thumbnail {
-                cache[cacheKey] = thumbnail
-            }
-            pendingRequests[cacheKey] = nil
-            return thumbnail
+            await generateQuickLookThumbnail(for: url, size: size)
         }
-        
+
         pendingRequests[cacheKey] = task
-        return await task.value
+        let thumbnail = await task.value
+
+        if pendingRequests[cacheKey] == task {
+            pendingRequests.removeValue(forKey: cacheKey)
+            if let thumbnail {
+                store(thumbnail, forKey: cacheKey)
+            }
+        }
+
+        return thumbnail
     }
-    
+
     func clearCache() {
         cache.removeAll()
+        for task in pendingRequests.values {
+            task.cancel()
+        }
+        pendingRequests.removeAll()
     }
-    
+
     func clearCache(for url: URL) {
-        cache = cache.filter { !$0.key.starts(with: url.path) }
+        let targetPath = url.standardizedFileURL.path
+        cache.removeAll { $0.key.path == targetPath }
+        let pendingKeys = pendingRequests.keys.filter { $0.path == targetPath }
+        for key in pendingKeys {
+            pendingRequests.removeValue(forKey: key)?.cancel()
+        }
     }
-    
-    // MARK: - Private Methods
-    
+
+    private func store(_ image: NSImage, forKey key: CacheKey) {
+        cache.removeAll { $0.key == key }
+        cache.append((key: key, image: image))
+        if cache.count > ShelfPolicy.defaultMaxItems {
+            cache.removeFirst(cache.count - ShelfPolicy.defaultMaxItems)
+        }
+    }
+
     private func generateQuickLookThumbnail(for url: URL, size: CGSize) async -> NSImage? {
         let scale = await MainActor.run { NSScreen.main?.backingScaleFactor ?? 2.0 }
-        
+
         return await url.accessSecurityScopedResource { scopedURL in
             NSLog("🔐 ThumbnailService: obtaining security scope for \(scopedURL.path)")
             let request = QLThumbnailGenerator.Request(
@@ -72,8 +99,8 @@ actor ThumbnailService {
                         NSLog("🔍 ThumbnailService: generated thumbnail for \(scopedURL.path)")
                         continuation.resume(returning: rep.nsImage)
                     } else {
-                        if let err = error { 
-                            NSLog("⚠️ ThumbnailService: thumbnail error for \(scopedURL.path): \(err.localizedDescription)") 
+                        if let err = error {
+                            NSLog("⚠️ ThumbnailService: thumbnail error for \(scopedURL.path): \(err.localizedDescription)")
                         }
                         continuation.resume(returning: nil)
                     }
@@ -82,8 +109,6 @@ actor ThumbnailService {
         }
     }
 }
-
-// MARK: - Extensions
 
 extension QLThumbnailRepresentation {
     var nsImage: NSImage {

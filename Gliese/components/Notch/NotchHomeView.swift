@@ -1,16 +1,6 @@
-//
-//  NotchHomeView.swift
-//  Gliese
-//
-//  Gliese Team
-//  Modified by Harsh Vardhan Goswami & Richard Kunkli & Mustafa Ramadan
-//
-
 import Combine
 import Defaults
 import SwiftUI
-
-// MARK: - Music Player Components
 
 struct MusicPlayerView: View {
     @EnvironmentObject var vm: BoringViewModel
@@ -272,8 +262,6 @@ private extension Array where Element == MusicControlButton {
     }
 }
 
-// MARK: - Volume Control View
-
 struct VolumeControlView: View {
     @ObservedObject var musicManager = MusicManager.shared
     @State private var volumeSliderValue: Double = 0.5
@@ -336,14 +324,12 @@ struct VolumeControlView: View {
         }
         .onChange(of: showVolumeSlider) { _, isShowing in
             if isShowing {
-                // Sync volume from app when slider appears
                 Task {
                     await MusicManager.shared.syncVolumeFromActiveApp()
                 }
             }
         }
         .onDisappear {
-            // volumeUpdateTask?.cancel() // No longer needed
         }
     }
     
@@ -362,8 +348,6 @@ struct VolumeControlView: View {
         }
     }
 }
-
-// MARK: - Main View
 
 struct NotchHomeView: View {
     @EnvironmentObject var vm: BoringViewModel

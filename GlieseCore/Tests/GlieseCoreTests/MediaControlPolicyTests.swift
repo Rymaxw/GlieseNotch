@@ -27,7 +27,7 @@ struct MediaControlPolicyTests {
         #expect(route == .mediaRemotePlayerPath(
             pid: 101,
             bundleIdentifier: MediaControlPolicy.braveBundleID,
-            mrCommandID: 1, // Pause because isPlaying == true
+            mrCommandID: 1,
             seekPosition: nil
         ))
     }
@@ -78,7 +78,6 @@ struct MediaControlPolicyTests {
             isPlaying: false
         )
 
-        // System player is Brave (PID 400), user is targeting pinned Spotify (PID 300)
         let consentRoute = MediaControlPolicy.resolveDispatchRoute(
             command: .togglePlayPause,
             requested: spotifyCtx,
@@ -141,8 +140,6 @@ struct MediaControlPolicyTests {
         )
         #expect(invalidSeek == .rejected(.invalidSeekPosition))
 
-        // When Safari WebKit.GPU (512) is NOT systemNowPlayingPID (e.g. Brave 68935 owns it):
-        // - If Safari JS from Apple Events is unavailable, reject instead of redirecting to Brave.
         let safariBackgroundUnavailable = MediaControlPolicy.resolveDispatchRoute(
             command: .play,
             requested: safariHelper,
@@ -153,7 +150,6 @@ struct MediaControlPolicyTests {
         )
         #expect(safariBackgroundUnavailable == .rejected(.unsupportedTransportForBackgroundSource(bundleIdentifier: MediaControlPolicy.safariBundleID)))
 
-        // When Brave (68935) is NOT systemNowPlayingPID (e.g. Spotify 20684 owns it) and Automation is granted:
         let braveCtx = MediaControlPolicy.TargetContext(
             pid: 68935,
             bundleIdentifier: MediaControlPolicy.braveBundleID,

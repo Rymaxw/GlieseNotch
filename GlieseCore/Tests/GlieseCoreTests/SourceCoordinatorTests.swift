@@ -78,7 +78,7 @@ struct SourceCoordinatorAutoTests {
         c.receive(.startedPlaying(safari))
         let snap = c.snapshot()
         #expect(snap.selected == brave)
-        #expect(!snap.ambiguous) // switcher remains available for manual correction
+        #expect(!snap.ambiguous)
     }
 
     @Test("session identity distinguishes two tabs of the same browser")
@@ -88,7 +88,7 @@ struct SourceCoordinatorAutoTests {
         c.receive(.metadataUpdate(spotify))
         #expect(c.snapshot().selected == brave2)
         c.receive(.startedPlaying(brave))
-        #expect(c.snapshot().selected == brave2) // tab-1 still live, sticky
+        #expect(c.snapshot().selected == brave2)
         #expect(c.snapshot().selected?.session == "tab-2")
     }
 
@@ -142,10 +142,10 @@ struct SourceCoordinatorManualTests {
 
         c.receive(.stopped(brave))
         let snap = c.snapshot()
-        #expect(snap.selected == brave) // pinned intent remains
+        #expect(snap.selected == brave)
         #expect(!snap.selectedAvailable)
         #expect(!snap.isPlaying)
-        #expect(c.playing.isEmpty) // manual ignores non-target sources entirely
+        #expect(c.playing.isEmpty)
 
         c.receive(.metadataUpdate(spotify))
         #expect(!c.snapshot().selectedAvailable)

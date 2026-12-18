@@ -1,10 +1,3 @@
-//
-//  BoringNotchWindow.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Cocoa
 
 typealias GlieseNotchWindow = BoringNotchWindow

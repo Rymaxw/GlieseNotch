@@ -1,16 +1,8 @@
-//
-//  AppleMusicController.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 import Combine
 import SwiftUI
 
 class AppleMusicController: MediaControllerProtocol {
-    // MARK: - Properties
     @Published private var playbackState: PlaybackState = PlaybackState(
         bundleIdentifier: "com.apple.Music",
         playbackRate: 1
@@ -30,7 +22,6 @@ class AppleMusicController: MediaControllerProtocol {
 
     private var notificationTask: Task<Void, Never>?
     
-    // MARK: - Initialization
     init() {
         setupPlaybackStateChangeObserver()
         Task {
@@ -56,7 +47,6 @@ class AppleMusicController: MediaControllerProtocol {
         notificationTask?.cancel()
     }
     
-    // MARK: - Protocol Implementation
     func play() async {
         await executeCommand("play")
     }
@@ -150,8 +140,6 @@ class AppleMusicController: MediaControllerProtocol {
         updatedState.lastUpdated = Date()
         self.playbackState = updatedState
     }
-    
-    // MARK: - Private Methods
     
     private func executeCommand(_ command: String) async {
         let script = "tell application \"Music\" to \(command)"

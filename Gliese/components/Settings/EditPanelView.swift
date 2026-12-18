@@ -1,10 +1,3 @@
-//
-//  EditPanelView.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 
 struct EditPanelView: View {

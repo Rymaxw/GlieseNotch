@@ -1,10 +1,3 @@
-//
-//  TemporaryFileStorageService.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 import AppKit
 import UniformTypeIdentifiers
@@ -18,9 +11,6 @@ enum TempFileType {
 class TemporaryFileStorageService {
     static let shared = TemporaryFileStorageService()
     
-    // MARK: - Public Interface
-    
-    /// Creates a temporary file and tracks it for manual cleanup
     func createTempFile(for type: TempFileType) async -> URL? {
         return await withCheckedContinuation { continuation in
             let result = createTempFile(for: type)
@@ -54,8 +44,6 @@ class TemporaryFileStorageService {
             print("Error: \(error.localizedDescription)")
         }
     }
-    
-    // MARK: - Private Implementation
     
     private func createTempFile(for type: TempFileType) -> URL? {
         let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -138,7 +126,6 @@ class TemporaryFileStorageService {
             return nil
         }
 
-        // Helper to run zip process
         func runZip(arguments: [String], currentDirectory: URL) -> Bool {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
@@ -154,16 +141,13 @@ class TemporaryFileStorageService {
             }
         }
 
-        // Single-item optimization: do not copy contents into the working dir.
         if urls.count == 1, let src = urls.first {
             let isDir = (try? src.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             let baseName = src.lastPathComponent
             let archiveName: String
             if isDir {
-                // Folder: name as FolderName.zip and include the folder itself in the archive
                 archiveName = "\(baseName).zip"
                 let archiveURL = workingDir.appendingPathComponent(archiveName)
-                // Run zip from the parent directory so the folder is stored as top-level entry
                 let parent = src.deletingLastPathComponent()
                 let args = ["-r", "-q", archiveURL.path, baseName]
                 let ok = runZip(arguments: args, currentDirectory: parent)
@@ -173,11 +157,9 @@ class TemporaryFileStorageService {
                     return nil
                 }
             } else {
-                // File: include the file only (no parent folders). Name should include original extension.
                 archiveName = "\(baseName).zip"
                 let archiveURL = workingDir.appendingPathComponent(archiveName)
                 let parent = src.deletingLastPathComponent()
-                // -j to junk paths and store only the file
                 let args = ["-j", "-q", archiveURL.path, baseName]
                 let ok = runZip(arguments: args, currentDirectory: parent)
                 if ok {
@@ -188,12 +170,10 @@ class TemporaryFileStorageService {
             }
         }
 
-        // Multi-item: copy items into working dir (so their relative structure is preserved), zip, then remove copies.
         for src in urls {
             let dest = workingDir.appendingPathComponent(src.lastPathComponent)
             do {
                 if FileManager.default.fileExists(atPath: dest.path) {
-                    // Avoid collision by appending a suffix
                     let unique = "\(UUID().uuidString)_\(src.lastPathComponent)"
                     try FileManager.default.copyItem(at: src, to: workingDir.appendingPathComponent(unique))
                 } else {
@@ -209,7 +189,6 @@ class TemporaryFileStorageService {
         let args = ["-r", "-q", archiveURL.path, "."]
         let ok = runZip(arguments: args, currentDirectory: workingDir)
         if ok {
-            // Remove the copied (uncompressed) items so the temp folder contains only the archive
             do {
                 let contents = try FileManager.default.contentsOfDirectory(at: workingDir, includingPropertiesForKeys: nil)
                 for file in contents {
@@ -225,8 +204,6 @@ class TemporaryFileStorageService {
             return nil
         }
     }
-    
-    // MARK: - Content Creation Helpers
     
     
     private func createWeblocContent(for url: URL) -> String {

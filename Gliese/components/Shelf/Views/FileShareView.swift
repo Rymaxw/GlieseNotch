@@ -1,10 +1,3 @@
-//
-//  FileShareView.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import AppKit
 import Defaults
 import SwiftUI
@@ -56,7 +49,6 @@ struct FileShareView: View {
                 )
                 .shadow(color: Color.black.opacity(0.6), radius: 6, x: 0, y: 2)
 
-            // Content
             VStack(spacing: 5) {
                 ZStack {
                     Circle()
@@ -91,7 +83,6 @@ struct FileShareView: View {
             }
             .padding(18)
             
-            // Loading overlay
             if isProcessing || quickShare.isPickerOpen {
                 RoundedRectangle(cornerRadius: 12)
                     .fill(.black.opacity(0.3))
@@ -105,8 +96,6 @@ struct FileShareView: View {
         .contentShape(RoundedRectangle(cornerRadius: 12))
     }
 
-    // MARK: - Actions
-
     private func handleDrop(_ providers: [NSItemProvider]) async {
         isProcessing = true
         defer { isProcessing = false }
@@ -117,8 +106,6 @@ struct FileShareView: View {
         await quickShare.showFilePicker(for: selectedProvider, from: hostView)
     }
 }
-
-// MARK: - Host NSView extractor for anchoring share sheet
 
 private struct NSViewHost: NSViewRepresentable {
     @Binding var view: NSView?

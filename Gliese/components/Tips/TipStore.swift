@@ -1,10 +1,3 @@
-//
-//  TipStore.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import SwiftUI
 import TipKit
 

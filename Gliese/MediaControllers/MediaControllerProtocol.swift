@@ -1,10 +1,3 @@
-//
-//  MediaControllerProtocol.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 import AppKit
 import Combine

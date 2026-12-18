@@ -9,7 +9,6 @@ struct ClipboardMemoryStoreTests {
     func optInBaselineAndPauseNoBackfill() {
         var store = ClipboardMemoryStore()
 
-        // Before opt-in: ignored
         let beforeOptIn = store.ingest(
             changeCount: 10,
             pasteboardTypes: ["public.utf8-plain-text"],
@@ -18,7 +17,6 @@ struct ClipboardMemoryStoreTests {
         #expect(beforeOptIn == .ignoredCaptureDisabledOrPaused)
         #expect(store.entries.isEmpty)
 
-        // Opt-in at changeCount 10: ingest at 10 is ignored because it existed before opt-in
         store.setOptIn(true, currentChangeCount: 10)
         let sameCount = store.ingest(
             changeCount: 10,
@@ -27,7 +25,6 @@ struct ClipboardMemoryStoreTests {
         )
         #expect(sameCount == .ignoredUnchangedPasteboardCount)
 
-        // New copy at changeCount 11 is stored
         let stored11 = store.ingest(
             changeCount: 11,
             pasteboardTypes: ["public.utf8-plain-text"],
@@ -40,7 +37,6 @@ struct ClipboardMemoryStoreTests {
             Issue.record("Expected .stored")
         }
 
-        // Pause at 11, copy happens at 12 while paused, resume at 12 -> 12 is not backfilled
         store.setPaused(true, currentChangeCount: 11)
         #expect(store.ingest(changeCount: 12, pasteboardTypes: ["public.utf8-plain-text"], payload: .text("during-pause")) == .ignoredCaptureDisabledOrPaused)
         store.setPaused(false, currentChangeCount: 12)
@@ -91,7 +87,6 @@ struct ClipboardMemoryStoreTests {
         )
         #expect(dup == .ignoredDuplicateConsecutiveOrSelfCopy)
 
-        // Add another item, then user clicks Copy on first item in UI
         _ = store.ingest(
             changeCount: 4,
             pasteboardTypes: ["public.utf8-plain-text"],
@@ -118,21 +113,18 @@ struct ClipboardMemoryStoreTests {
             return
         }
 
-        // Pin `first` so `second` is evicted when `third` arrives
         store.togglePin(id: id1)
         _ = store.ingest(changeCount: 3, pasteboardTypes: ["public.utf8-plain-text"], payload: .text("third"))
         #expect(store.entries.count == 2)
         #expect(store.entries.contains(where: { $0.id == id1 }))
         #expect(!store.entries.contains(where: { $0.id == id2 }))
 
-        // Pin the second remaining entry as well -> now all 2 are pinned, 4th must be rejected
         if let unpinnedID = store.entries.first(where: { !$0.isPinned })?.id {
             store.togglePin(id: unpinnedID)
         }
         let fourth = store.ingest(changeCount: 4, pasteboardTypes: ["public.utf8-plain-text"], payload: .text("fourth"))
         #expect(fourth == .rejectedAllPinnedCapReached)
 
-        // Clear all wipes even pinned entries and resets bytes to 0
         store.clearAll()
         #expect(store.entries.isEmpty)
         #expect(store.totalBytes == 0)

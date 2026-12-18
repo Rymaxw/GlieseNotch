@@ -1,10 +1,3 @@
-//
-//  NSMenu+AssociatedObject.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import AppKit
 
 private final class MenuActionBox: NSObject {
@@ -13,7 +6,6 @@ private final class MenuActionBox: NSObject {
 }
 
 extension NSMenu {
-    // Each NSMenu instance can store one retained target
     private static let retainedAction = AssociatedObject<MenuActionBox>()
 
     func retainActionTarget(_ target: AnyObject) {

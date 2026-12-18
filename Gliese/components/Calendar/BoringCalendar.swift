@@ -1,21 +1,13 @@
-//
-//  BoringCalendar.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Defaults
 import SwiftUI
 
 struct Config: Equatable {
-    //    var count: Int = 10  // 3 days past + today + 7 days future
     var past: Int = 7
     var future: Int = 14
-    var steps: Int = 1  // Each step is one day
+    var steps: Int = 1
     var spacing: CGFloat = 0
     var showsText: Bool = true
-    var offset: Int = 2  // Number of dates to the left of the selected date
+    var offset: Int = 2
 }
 
 struct WheelPicker: View {
@@ -34,7 +26,6 @@ struct WheelPicker: View {
                 let totalItems = dateCount + 2 * spacerNum
                 ForEach(0..<totalItems, id: \.self) { index in
                     if index < spacerNum || index >= spacerNum + dateCount {
-                        // Leading/trailing spacers sized to match a date cell
                         Spacer()
                             .frame(width: 24, height: 24)
                             .id(index)
@@ -59,7 +50,7 @@ struct WheelPicker: View {
         }
         .scrollIndicators(.never)
         .scrollPosition(id: $scrollPosition, anchor: .center)
-        .scrollTargetBehavior(.viewAligned)  // Ensures scroll view snaps the centered view
+        .scrollTargetBehavior(.viewAligned)
         .safeAreaPadding(.horizontal)
         .sensoryFeedback(.alignment, trigger: haptics)
         .onChange(of: scrollPosition) { oldValue, newValue in
@@ -72,7 +63,6 @@ struct WheelPicker: View {
         .onAppear {
             scrollToToday(config: config)
         }
-        // When parent updates the bound selectedDate (e.g., view reopen), center the wheel on it
         .onChange(of: selectedDate) { _, newValue in
             let targetIndex = indexForDate(newValue)
             if scrollPosition != targetIndex {
@@ -145,7 +135,6 @@ struct WheelPicker: View {
         selectedDate = today
     }
 
-    // MARK: - Index/Date mapping with steps and spacers
     private func indexForDate(_ date: Date) -> Int {
         let spacerNum = config.offset
         let cal = Calendar.current
@@ -278,7 +267,6 @@ struct EventListView: View {
                     return !completed || !Defaults[.hideCompletedReminders]
                 }
             }
-            // Filter out all-day events if setting is enabled
             if event.isAllDay && Defaults[.hideAllDayEvents] {
                 return false
             }
@@ -292,10 +280,6 @@ struct EventListView: View {
 
     private func scrollToRelevantEvent(proxy: ScrollViewProxy) {
         let now = Date()
-        // Determine a single target using preferred search order:
-        // 1) first non-all-day upcoming/in-progress event
-        // 2) first all-day event
-        // 3) last event (fallback)
         let nonAllDayUpcoming = filteredEvents.first(where: { !$0.isAllDay && $0.end > now })
         let firstAllDay = filteredEvents.first(where: { $0.isAllDay })
         let lastEvent = filteredEvents.last
@@ -364,7 +348,7 @@ struct EventListView: View {
                         ),
                         color: Color(event.calendar.color)
                     )
-                    .opacity(1.0)  // Ensure the toggle is always fully opaque
+                    .opacity(1.0)
                     HStack {
                         Text(event.title)
                             .font(.callout)
@@ -451,11 +435,9 @@ struct ReminderToggle: View {
             isOn.toggle()
         }) {
             ZStack {
-                // Outer ring
                 Circle()
                     .strokeBorder(color, lineWidth: 2)
                     .frame(width: 14, height: 14)
-                // Inner fill
                 if isOn {
                     Circle()
                         .fill(color)

@@ -178,7 +178,6 @@ public enum LyricsMatcher {
     public static func extractVersionHints(title: String, album: String? = nil) -> Set<VersionHint> {
         var hints = Set<VersionHint>()
 
-        // 1. Inspect qualifier segments of the title: (...), [...], and suffix after " - "/" – "/" — "
         let qualifierText = extractTitleQualifierSegments(title)
         let qualifierTokens = tokenize(qualifierText)
         if qualifierTokens.contains("live") { hints.insert(.live) }
@@ -188,7 +187,6 @@ public enum LyricsMatcher {
         if qualifierTokens.contains("instrumental") { hints.insert(.instrumental) }
         if qualifierTokens.contains("karaoke") { hints.insert(.karaoke) }
 
-        // 2. Unambiguous version words anywhere in the title (excludes "live"/"mix" so core titles like "Live Forever" stay studio)
         let titleTokens = tokenize(title)
         if titleTokens.contains("remix") { hints.insert(.remix) }
         if titleTokens.contains("unplugged") { hints.insert(.acoustic) }
@@ -196,8 +194,6 @@ public enum LyricsMatcher {
         if titleTokens.contains("instrumental") { hints.insert(.instrumental) }
         if titleTokens.contains("karaoke") { hints.insert(.karaoke) }
 
-        // 3. Album hints: never classify playlist/mix album names ("My Mix", "Discover Mix", "Awesome Mix") as .remix,
-        //    and only tag .live on explicit live-album phrasing or parenthetical qualifiers.
         if let album, !album.isEmpty {
             let albumQualifierTokens = tokenize(extractTitleQualifierSegments(album))
             let albumTokens = tokenize(album)
@@ -240,14 +236,12 @@ public enum LyricsMatcher {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return "" }
 
-        // Strip YouTube auto-generated channel suffix: " - Topic", " – Topic", " — Topic"
         for sep in [" - Topic", " – Topic", " — Topic", " - topic", " – topic", " — topic"] {
             if let range = s.range(of: sep, options: [.caseInsensitive, .anchored, .backwards]) {
                 s = String(s[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
 
-        // Strip trailing "VEVO" suffix (e.g. "TaylorSwiftVEVO", "Artist - VEVO", "Artist VEVO")
         if let range = s.range(of: " - vevo", options: [.caseInsensitive, .anchored, .backwards]) {
             s = String(s[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
         } else if let range = s.range(of: " vevo", options: [.caseInsensitive, .anchored, .backwards]) {
@@ -303,7 +297,6 @@ public enum LyricsMatcher {
             i = raw.index(after: i)
         }
 
-        // Strip trailing pipe/double-slash YouTube suffixes like " | Official Audio"
         for sep in [" | ", " // "] {
             if let range = result.range(of: sep) {
                 let tail = String(result[range.upperBound...])
@@ -323,7 +316,6 @@ public enum LyricsMatcher {
         var cleanArtist = sanitizeArtist(query.artist)
         var inferredArtist: String?
 
-        // Handle "Artist - Song Title" format commonly emitted by YouTube / browser players
         if let (lhs, rhs) = splitDashPair(cleanTitle),
            !lhs.isEmpty, !rhs.isEmpty,
            !looksLikeVersionSuffix(rhs) {
@@ -432,7 +424,6 @@ public enum LyricsMatcher {
             }
         }
 
-        // Distinguishers that change vocal timing/lyrics content (remaster does not change vocal structure by itself)
         let criticalHints: Set<VersionHint> = [.live, .remix, .acoustic, .instrumental, .karaoke]
         let queryCritical = query.versionHints.intersection(criticalHints)
 
@@ -445,7 +436,6 @@ public enum LyricsMatcher {
             let hasNonEmptySyncedField = !(candidate.syncedLyrics?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             let hasPlain = !(candidate.plainLyrics?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                 || (!hasSynced && hasNonEmptySyncedField)
-            // Never let empty stub entries enter scoring or displace valid matches
             guard candidate.instrumental || hasSynced || hasPlain else { continue }
 
             let candCoreTitle = stripParentheticalAndVersionSuffixes(candidate.trackName)
@@ -486,7 +476,6 @@ public enum LyricsMatcher {
 
             func computeScore() -> Int {
                 var score = 100
-                // Synced lyrics strongly outrank plain-only lyrics within valid matches
                 if hasSynced { score += 1000 }
                 else if candidate.instrumental { score += 500 }
                 if titleExact { score += 20 }
@@ -543,7 +532,6 @@ public enum LyricsMatcher {
             return resolution(for: best.candidate)
         }
 
-        // Relaxed tier: allow unambiguous exact title+artist match up to 10s or when query duration is nil.
         if !relaxedMatches.isEmpty {
             let exactRelaxed = relaxedMatches.filter { $0.titleExact && $0.artistExact }
             let pool = exactRelaxed.isEmpty ? relaxedMatches : exactRelaxed
@@ -556,10 +544,8 @@ public enum LyricsMatcher {
 
             let isUnambiguous: Bool
             if query.durationSeconds == nil {
-                // Unknown query duration: require exact title+artist and either a single candidate or consistent recording duration (<= 3s spread)
                 isUnambiguous = !exactRelaxed.isEmpty && (pool.count == 1 || durationSpread <= 3.0)
             } else {
-                // Known duration within (5s, 10s]: allow when single candidate or consistent recording duration (<= 5s spread)
                 isUnambiguous = pool.count == 1 || durationSpread <= 5.0
             }
 
@@ -575,8 +561,6 @@ public enum LyricsMatcher {
 
         return .notFound
     }
-
-    // MARK: - Private Normalization Helpers
 
     private static func bestScoredCandidate(from items: [ScoredCandidate]) -> ScoredCandidate? {
         items.max { lhs, rhs in
@@ -619,8 +603,6 @@ public enum LyricsMatcher {
                 current.append(ch)
             }
         }
-        // Only treat the suffix after " - "/" – "/" — " as a version qualifier when it actually looks like one,
-        // avoiding false positives on "Artist - Live Forever" where the RHS is the song title.
         if let (_, rhs) = splitDashPair(raw) {
             let normRHS = normalizeTokenString(rhs)
             let rhsTokens = tokenize(rhs)
@@ -659,7 +641,6 @@ public enum LyricsMatcher {
         if let (lhs, rhs) = splitDashPair(result), looksLikeVersionSuffix(rhs) {
             result = lhs
         }
-        // Strip trailing unparenthesized "feat. ..." / "ft. ..." / "featuring ..."
         for featSep in [" feat. ", " feat ", " ft. ", " ft ", " featuring "] {
             if let range = result.range(of: featSep, options: .caseInsensitive) {
                 result = String(result[..<range.lowerBound])
@@ -687,7 +668,6 @@ public enum LyricsMatcher {
     private static func isYouTubeNoiseSegment(_ segment: String) -> Bool {
         let tokens = tokenize(segment)
         guard !tokens.isEmpty else { return false }
-        // Must contain a YouTube noise keyword and not be a critical version qualifier like (Live) or (Remix)
         let hasNoise = !tokens.isDisjoint(with: youtubeNoiseKeywords)
         let critical: Set<String> = ["live", "remix", "acoustic", "unplugged", "instrumental", "karaoke"]
         let hasCritical = !tokens.isDisjoint(with: critical)

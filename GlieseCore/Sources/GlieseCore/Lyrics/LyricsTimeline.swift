@@ -46,7 +46,6 @@ public struct LyricsTimeline: Equatable, Sendable {
 
     public mutating func stepUserOffset(steps: Int) {
         let next = userOffsetSeconds + Double(steps) * Self.defaultStepSeconds
-        // Round to nearest millisecond to avoid binary floating-point drift across steps.
         let rounded = (next * 1000.0).rounded() / 1000.0
         userOffsetSeconds = Self.clampOffset(rounded)
     }

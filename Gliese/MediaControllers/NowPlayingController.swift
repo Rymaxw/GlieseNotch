@@ -1,10 +1,3 @@
-//
-//  NowPlayingController.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import AppKit
 import Combine
 import Foundation
@@ -14,7 +7,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         await fetchFavoriteStateIfSupported()
     }
 
-    // MARK: - Properties
     @Published private(set) var playbackState: PlaybackState = .init(
         bundleIdentifier: "com.spotify.client"
     )
@@ -49,7 +41,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
             }
         }
         
-        // Update the favorite state locally and fetch updated info
         try? await Task.sleep(for: .milliseconds(150))
         await updatePlaybackInfo()
     }
@@ -57,7 +48,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     private var lastMusicItem:
         (title: String, artist: String, album: String, duration: TimeInterval, artworkData: Data?)?
 
-    // MARK: - Media Remote Functions
     private let mediaRemoteBundle: CFBundle
     private let MRMediaRemoteSendCommandFunction: @convention(c) (Int, AnyObject?) -> Void
     private let MRMediaRemoteSetElapsedTimeFunction: @convention(c) (Double) -> Void
@@ -68,7 +58,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     private var pipeHandler: JSONLinesPipeHandler?
     private var streamTask: Task<Void, Never>?
 
-    // MARK: - Initialization
     init?() {
         guard
             let bundle = CFBundleCreate(
@@ -121,7 +110,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         self.pipeHandler = nil
     }
 
-    // MARK: - Protocol Implementation
     func play() async {
         MRMediaRemoteSendCommandFunction(0, nil)
     }
@@ -151,13 +139,11 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     }
     
     func toggleShuffle() async {
-        // MRMediaRemoteSendCommandFunction(6, nil)
         MRMediaRemoteSetShuffleModeFunction(playbackState.isShuffled ? 1 : 3)
         playbackState.isShuffled.toggle()
     }
     
     func toggleRepeat() async {
-        // MRMediaRemoteSendCommandFunction(7, nil)
         let newRepeatMode = (playbackState.repeatMode == .off) ? 3 : (playbackState.repeatMode.rawValue - 1)
         playbackState.repeatMode = RepeatMode(rawValue: newRepeatMode) ?? .off
         MRMediaRemoteSetRepeatModeFunction(newRepeatMode)
@@ -181,7 +167,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         playbackState.volume = clampedLevel
     }
     
-    // MARK: - Setup Methods
     private func setupNowPlayingObserver() async {
         let process = Process()
         guard
@@ -213,7 +198,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         }
     }
 
-    // MARK: - Update Methods
     private func handleAdapterUpdate(_ update: NowPlayingUpdate) async {
         let now = Date()
         let prev = self.playbackState
@@ -256,7 +240,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
             newPlaybackRate = max(0.0, explicitRate)
         } else if diff {
             if payload.playing == true && prev.playbackRate <= 0 {
-                // Resume-from-pause diff that omitted playbackRate: restore normal playback speed.
                 newPlaybackRate = 1.0
             } else {
                 newPlaybackRate = prev.playbackRate
@@ -274,7 +257,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         if let elapsedTime = resolvedElapsed {
             newPlaybackState.currentTime = max(0, elapsedTime)
         } else if trackMetadataChanged {
-            // Never inherit the previous track's position when a diff switches tracks without an explicit elapsedTime.
             newPlaybackState.currentTime = 0
         } else if diff {
             if payload.playing == false && prev.isPlaying && prev.playbackRate > 0 && hasValidPrevAnchor {
@@ -313,7 +295,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         }
 
         if trackMetadataChanged && resolvedElapsed == nil {
-            // Track switched without explicit elapsedTime: anchor to `now` (ignore stale timestamps from previous track).
             if let ts = resolvedTimestamp, ts > prev.lastUpdated, abs(now.timeIntervalSince(ts)) < 1.0 {
                 newPlaybackState.lastUpdated = ts
             } else {
@@ -341,8 +322,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
 
         self.playbackState = newPlaybackState
 
-        // Fetch favorite state for supported apps asynchronously
-        // await fetchFavoriteStateIfSupported()
     }
     
      private func fetchFavoriteStateIfSupported() async {
@@ -450,7 +429,6 @@ actor JSONLinesPipeHandler {
             let decodedObject = try JSONDecoder().decode(T.self, from: data)
             await onLine(decodedObject)
         } catch {
-            // Ignore lines that can't be decoded
         }
     }
     

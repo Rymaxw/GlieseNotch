@@ -199,7 +199,6 @@ struct LyricsMatcherTests {
         #expect(LyricsMatcher.extractVersionHints(title: "Starboy", album: "Replay Mix").isEmpty)
         #expect(LyricsMatcher.extractVersionHints(title: "Hooked on a Feeling", album: "Awesome Mix Vol. 1").isEmpty)
 
-        // Genuine live/remix qualifiers are still caught
         #expect(LyricsMatcher.extractVersionHints(title: "hate that i made you love me (live from rehearsal)", album: "") == [.live])
         #expect(LyricsMatcher.extractVersionHints(title: "One More Time (Extended Mix)", album: nil) == [.remix])
         #expect(LyricsMatcher.extractVersionHints(title: "Everlong", album: "Live at Wembley") == [.live])
@@ -338,7 +337,6 @@ struct LyricsMatcherTests {
         #expect(genB == 2)
         #expect(genA2 == 3)
 
-        // Stale response from first play of Track A must be rejected even though Track A is active again
         #expect(!tracker.shouldAcceptResponse(generation: genA1, for: trackA, onlineConsentGranted: true))
         #expect(tracker.shouldAcceptResponse(generation: genA2, for: trackA, onlineConsentGranted: true))
         #expect(!tracker.shouldAcceptResponse(generation: genA2, for: trackA, onlineConsentGranted: false))

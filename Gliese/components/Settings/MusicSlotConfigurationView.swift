@@ -1,10 +1,3 @@
-//
-//  MusicSlotConfigurationView.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Defaults
 import SwiftUI
 import UniformTypeIdentifiers
@@ -18,10 +11,8 @@ struct MusicSlotConfigurationView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // Slot configuration (fixed 5)
             slotConfigurationSection
 
-            // Reset button
             HStack {
                 Spacer()
                 Button("Reset to Defaults") {
@@ -47,18 +38,15 @@ struct MusicSlotConfigurationView: View {
                             slotPreview(for: slot)
                                 .frame(maxWidth: 44)
                                 .onDrag {
-                                    // remember what's being dragged for UX
                                     DispatchQueue.main.async { draggedSlot = slot }
                                     return NSItemProvider(object: NSString(string: "slot:\(index)"))
                                 }
                                 .onDrop(of: [UTType.plainText.identifier], isTargeted: nil) { providers in
                                     let handled = handleDrop(providers, toIndex: index)
-                                    // clear drag state
                                     DispatchQueue.main.async { draggedSlot = nil }
                                     return handled
                                 }
                         } else {
-                            // empty slot: allow drops but do not allow dragging
                             slotPreview(for: slot)
                                 .frame(maxWidth: 44)
                                 .onDrop(of: [UTType.plainText.identifier], isTargeted: nil) { providers in
@@ -188,7 +176,6 @@ struct MusicSlotConfigurationView: View {
                             return handled
                         }
                 } else {
-                    // empty slot: allow drops but not dragging
                     slotPreview(for: currentSlot)
                         .frame(height: 32)
                         .onDrop(of: [UTType.plainText.identifier], isTargeted: nil) { providers in
@@ -266,7 +253,6 @@ struct MusicSlotConfigurationView: View {
         for provider in providers {
             if provider.canLoadObject(ofClass: NSString.self) {
                 provider.loadObject(ofClass: NSString.self) { item, error in
-                    // item may be an NSString (which conforms to NSItemProviderReading) or other reading type
                     if let nsstring = item as? NSString {
                         let raw = nsstring as String
                         DispatchQueue.main.async {
@@ -292,7 +278,6 @@ struct MusicSlotConfigurationView: View {
                         let raw = nsstring as String
                         DispatchQueue.main.async {
                             if raw.hasPrefix("slot:") {
-                                // parse source slot index and clear it
                                 let from = Int(raw.replacingOccurrences(of: "slot:", with: "")) ?? -1
                                 guard from >= 0 && from < fixedSlotCount else { return }
                                 var slots = musicControlSlots
@@ -334,7 +319,6 @@ struct MusicSlotConfigurationView: View {
         } else if raw.hasPrefix("control:") {
             let val = raw.replacingOccurrences(of: "control:", with: "")
             if let control = MusicControlButton(rawValue: val) {
-                // If this control already exists in another slot, clear that original slot
                 var slots = musicControlSlots
                 if let existing = slots.firstIndex(of: control), existing != toIndex {
                     slots[existing] = .none

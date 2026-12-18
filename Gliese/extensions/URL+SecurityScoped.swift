@@ -1,14 +1,5 @@
-//
-//  URL+SecurityScoped.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import Foundation
 import AppKit
-
-// MARK: - Error Types
 
 extension URL {
     func accessSecurityScopedResource<Value>(accessor: (URL) throws -> Value) rethrows -> Value {
@@ -21,7 +12,6 @@ extension URL {
         return try accessor(self)
     }
     
-    /// Async version of accessSecurityScopedResource
     func accessSecurityScopedResource<Value>(accessor: (URL) async throws -> Value) async rethrows -> Value {
         let didStartAccessing = startAccessingSecurityScopedResource()
         defer { 

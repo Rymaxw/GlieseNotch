@@ -1,10 +1,3 @@
-//
-//  Constants.swift
-//  Gliese
-//
-//  Gliese Team
-//
-
 import KeyboardShortcuts
 import SwiftUI
 

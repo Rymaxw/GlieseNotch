@@ -16,9 +16,7 @@ final class GlieseSystemMetricsManager: ObservableObject {
     private var sampleTimer: Timer?
     private var initialWarmupTask: Task<Void, Never>?
 
-    private init() {
-        sampleOnce()
-    }
+    private init() {}
 
     func startSampling() {
         sampleOnce()
@@ -58,8 +56,6 @@ final class GlieseSystemMetricsManager: ObservableObject {
             cpuState = .unavailable
         }
     }
-
-    // MARK: - Mach / BSD Readers (Read-Only)
 
     private func readCPUTickSample() -> CPUTickSample? {
         var numCPUs: natural_t = 0
@@ -161,8 +157,6 @@ final class GlieseSystemMetricsManager: ObservableObject {
         )
     }
 }
-
-// MARK: - Notch Read-Only System Telemetry View
 
 struct GlieseSystemView: View {
     @ObservedObject var metrics = GlieseSystemMetricsManager.shared
