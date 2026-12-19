@@ -99,6 +99,7 @@ extension Defaults.Keys {
     
     static let showEmojis = Key<Bool>("showEmojis", default: false)
     static let showMirror = Key<Bool>("showMirror", default: false)
+    static let mirrorPreview = Key<Bool>("mirrorPreview", default: false)
     static let mirrorShape = Key<MirrorShapeEnum>("mirrorShape", default: MirrorShapeEnum.rectangle)
     static let settingsIconInNotch = Key<Bool>("settingsIconInNotch", default: true)
     static let lightingEffect = Key<Bool>("lightingEffect", default: true)

@@ -10,7 +10,7 @@ struct TabButton: View {
         Button(action: onClick) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: selected ? .semibold : .regular))
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 7)
                 .frame(height: 26)
                 .contentShape(Capsule())
         }

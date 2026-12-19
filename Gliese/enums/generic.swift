@@ -23,6 +23,7 @@ public enum NotchViews: String, CaseIterable {
     case mixer
     case clipboard
     case system
+    case camera
 }
 
 enum SettingsEnum {

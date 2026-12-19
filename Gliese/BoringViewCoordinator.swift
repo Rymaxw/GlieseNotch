@@ -44,7 +44,13 @@ typealias GlieseViewCoordinator = BoringViewCoordinator
 class BoringViewCoordinator: ObservableObject {
     static let shared = BoringViewCoordinator()
 
-    @Published var currentView: NotchViews = .home
+    @Published var currentView: NotchViews = .home {
+        didSet {
+            if currentView != .camera {
+                WebcamManager.shared.stopAll()
+            }
+        }
+    }
     @Published var helloAnimationRunning: Bool = false
     private var sneakPeekDispatch: DispatchWorkItem?
     private var expandingViewDispatch: DispatchWorkItem?

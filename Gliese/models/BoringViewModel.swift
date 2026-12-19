@@ -31,15 +31,14 @@ class BoringViewModel: NSObject, ObservableObject {
     @Published var notchSize: CGSize = getClosedNotchSize()
     @Published var closedNotchSize: CGSize = getClosedNotchSize()
     
-    let webcamManager = WebcamManager.shared
-    @Published var isCameraExpanded: Bool = false
-    @Published var isRequestingAuthorization: Bool = false
+    let mirrorOwnerID = UUID()
     
     deinit {
         destroy()
     }
 
     func destroy() {
+        stopCameraPreview()
         cancellables.forEach { $0.cancel() }
         cancellables.removeAll()
     }
@@ -117,51 +116,46 @@ class BoringViewModel: NSObject, ObservableObject {
         return max(0, menuBarHeight - currentHeight)
     }
 
-    func toggleCameraPreview() {
-        if isRequestingAuthorization {
+    @MainActor
+    func setCameraPreviewEnabled(_ enabled: Bool) {
+        if enabled {
+            startCameraPreview()
+        } else {
+            stopCameraPreview()
+        }
+    }
+
+    @MainActor
+    func startCameraPreview() {
+        guard notchState == .open, coordinator.currentView == .camera else {
             return
         }
+        WebcamManager.shared.start(ownerID: mirrorOwnerID)
+    }
 
-        switch webcamManager.authorizationStatus {
-        case .authorized:
-            if webcamManager.isSessionRunning {
-                webcamManager.stopSession()
-                isCameraExpanded = false
-            } else if webcamManager.cameraAvailable {
-                webcamManager.startSession()
-                isCameraExpanded = true
+    @MainActor
+    func toggleCameraPreview() {
+        guard notchState == .open, coordinator.currentView == .camera else {
+            return
+        }
+        WebcamManager.shared.toggle(ownerID: mirrorOwnerID)
+    }
+
+    @MainActor
+    func retryCameraPreview() {
+        guard notchState == .open, coordinator.currentView == .camera else {
+            return
+        }
+        WebcamManager.shared.retry(ownerID: mirrorOwnerID)
+    }
+
+    func stopCameraPreview() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                WebcamManager.shared.stop(ownerID: mirrorOwnerID)
             }
-
-        case .denied, .restricted:
-            DispatchQueue.main.async {
-                NSApp.setActivationPolicy(.regular)
-                NSApp.activate(ignoringOtherApps: true)
-
-                let alert = NSAlert()
-                alert.messageText = "Camera Access Required"
-                alert.informativeText = "Please allow camera access in System Settings."
-                alert.addButton(withTitle: "Open Settings")
-                alert.addButton(withTitle: "Cancel")
-
-                if alert.runModal() == .alertFirstButtonReturn {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
-
-                NSApp.setActivationPolicy(.accessory)
-                NSApp.deactivate()
-            }
-
-        case .notDetermined:
-            isRequestingAuthorization = true
-            webcamManager.checkAndRequestVideoAuthorization()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                self.isRequestingAuthorization = false
-            }
-
-        default:
-            break
+        } else {
+            WebcamManager.shared.stopFromDeinit(ownerID: mirrorOwnerID)
         }
     }
     
@@ -189,6 +183,7 @@ class BoringViewModel: NSObject, ObservableObject {
         if SharingStateManager.shared.preventNotchClose {
             return
         }
+        stopCameraPreview()
         self.notchSize = getClosedNotchSize(screenUUID: self.screenUUID)
         self.closedNotchSize = self.notchSize
         self.notchState = .closed

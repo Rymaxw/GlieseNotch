@@ -4,6 +4,8 @@
 <dict>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Gliese captures per-application audio streams locally to adjust app volume and route audio to your selected output device. No audio leaves your Mac.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Gliese uses your camera locally to display a live preview inside the notch when you click Camera. No audio is captured, and no video is recorded, stored, or shared.</string>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
 		<dict/>

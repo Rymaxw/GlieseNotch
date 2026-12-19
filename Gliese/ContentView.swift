@@ -330,6 +330,8 @@ struct ContentView: View {
                         GlieseClipboardView()
                     case .system:
                         GlieseSystemView()
+                    case .camera:
+                        CameraPreviewView(webcamManager: WebcamManager.shared)
                     }
                 }
                 .transition(

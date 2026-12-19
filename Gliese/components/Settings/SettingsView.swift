@@ -1044,9 +1044,16 @@ struct Appearance: View {
                 Defaults.Toggle(key: .settingsIconInNotch) {
                     Text("Show settings icon in notch")
                 }
+                Defaults.Toggle(key: .mirrorPreview) {
+                    Text("Mirror Preview")
+                }
 
             } header: {
                 Text("General")
+            } footer: {
+                Text("Mirror Preview flips only the local Gliese camera preview and does not affect video sent by other apps.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section {

@@ -56,7 +56,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var onboardingWindowController: NSWindowController?
     private var screenLockedObserver: Any?
     private var screenUnlockedObserver: Any?
+    private var workspaceSleepObservers: [NSObjectProtocol] = []
     private var isScreenLocked: Bool = false
+    private var isSystemSleeping: Bool = false
+    private var isDisplaySleeping: Bool = false
     private var windowScreenDidChangeObserver: Any?
     private var dragDetectors: [String: DragDetector] = [:]
     private var sigtermSource: DispatchSourceSignal?
@@ -80,6 +83,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             DistributedNotificationCenter.default().removeObserver(observer)
             screenUnlockedObserver = nil
         }
+        for observer in workspaceSleepObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+        workspaceSleepObservers.removeAll()
+        MainActor.assumeIsolated {
+            WebcamManager.shared.stopAll()
+        }
         MusicManager.shared.destroy()
         Task { @MainActor in
             GlieseMultiSourceMediaManager.shared.stop()
@@ -93,8 +103,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @MainActor
+    private func syncCameraSystemBlock() {
+        WebcamManager.shared.setSystemBlocked(isScreenLocked || isSystemSleeping || isDisplaySleeping)
+    }
+
+    @MainActor
     func onScreenLocked(_ notification: Notification) {
         isScreenLocked = true
+        syncCameraSystemBlock()
         if !Defaults[.showOnLockScreen] {
             cleanupWindows()
         } else {
@@ -105,6 +121,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor
     func onScreenUnlocked(_ notification: Notification) {
         isScreenLocked = false
+        syncCameraSystemBlock()
         if !Defaults[.showOnLockScreen] {
             adjustWindowPosition(changeAlpha: true)
         } else {
@@ -149,6 +166,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func cleanupWindows(shouldInvert: Bool = false) {
+        MainActor.assumeIsolated {
+            WebcamManager.shared.stopAll()
+        }
         let shouldCleanupMulti = shouldInvert ? !Defaults[.showOnAllDisplays] : Defaults[.showOnAllDisplays]
         
         if shouldCleanupMulti {
@@ -327,7 +347,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             guard let self = self, let window = self.window else { return }
             Task { @MainActor in
-                window.alphaValue = self.coordinator.selectedScreenUUID == self.coordinator.preferredScreenUUID ? 1 : 0
+                let shouldShow = self.coordinator.selectedScreenUUID == self.coordinator.preferredScreenUUID
+                window.alphaValue = shouldShow ? 1 : 0
+                if !shouldShow {
+                    self.vm.stopCameraPreview()
+                }
             }
         }
 
@@ -365,6 +389,50 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     self?.onScreenUnlocked(notification)
                 }
         }
+
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        workspaceSleepObservers = [
+            workspaceCenter.addObserver(
+                forName: NSWorkspace.willSleepNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.isSystemSleeping = true
+                    self?.syncCameraSystemBlock()
+                }
+            },
+            workspaceCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.isSystemSleeping = false
+                    self?.syncCameraSystemBlock()
+                }
+            },
+            workspaceCenter.addObserver(
+                forName: NSWorkspace.screensDidSleepNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.isDisplaySleeping = true
+                    self?.syncCameraSystemBlock()
+                }
+            },
+            workspaceCenter.addObserver(
+                forName: NSWorkspace.screensDidWakeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.isDisplaySleeping = false
+                    self?.syncCameraSystemBlock()
+                }
+            }
+        ]
 
         KeyboardShortcuts.onKeyDown(for: .toggleSneakPeek) { [weak self] in
             guard let self = self else { return }
@@ -482,6 +550,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
             for uuid in windows.keys where !currentScreenUUIDs.contains(uuid) {
                 if let window = windows[uuid] {
+                    viewModels[uuid]?.stopCameraPreview()
                     window.close()
                     NotchSpaceManager.shared.notchSpace.windows.remove(window)
                     windows.removeValue(forKey: uuid)
@@ -519,12 +588,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 coordinator.selectedScreenUUID = mainUUID
                 selectedScreen = mainScreen
             } else {
+                vm.stopCameraPreview()
                 if let window = window {
                     window.alphaValue = 0
                 }
                 return
             }
 
+            if vm.screenUUID != selectedScreen.displayUUID {
+                vm.stopCameraPreview()
+            }
             vm.screenUUID = selectedScreen.displayUUID
             vm.notchSize = getClosedNotchSize(screenUUID: selectedScreen.displayUUID)
 
@@ -544,6 +617,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func togglePopover(_ sender: Any?) {
         if window?.isVisible == true {
+            vm.stopCameraPreview()
             window?.orderOut(nil)
         } else {
             window?.orderFrontRegardless()
