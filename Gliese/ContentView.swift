@@ -66,6 +66,15 @@ struct ContentView: View {
         return chinWidth
     }
 
+    private var shouldFixClosedSneakPeekSize: Bool {
+        vm.notchState == .closed
+            && coordinator.sneakPeek.show
+            && (
+                (coordinator.sneakPeek.type != .music && !Defaults[.inlineHUD])
+                || (coordinator.sneakPeek.type == .music && !vm.hideOnClosed && Defaults[.sneakPeekStyles] == .standard)
+            )
+    }
+
     var body: some View {
         let gestureScale: CGFloat = {
             guard gestureProgress != 0 else { return 1.0 }
@@ -300,6 +309,10 @@ struct ContentView: View {
                         }
                     }
                 }
+            }
+            .conditionalModifier(shouldFixClosedSneakPeekSize) { view in
+                view
+                    .fixedSize()
             }
             .zIndex(2)
             if vm.notchState == .open {
