@@ -5,6 +5,6 @@ class NotchSpaceManager {
     let notchSpace: CGSSpace
     
     private init() {
-        notchSpace = CGSSpace(level: Int(Int32.max))
+        notchSpace = CGSSpace(level: Int32.max)
     }
 }

@@ -22,33 +22,43 @@ actor YouTubeMusicAuthManager {
             return try await task.value
         }
         
+        let taskID = UUID()
         let task = Task<String, Error> {
             do {
                 let token = try await httpClient.authenticate()
-                await setToken(token)
+                try Task.checkCancellation()
+                await setToken(token, taskID: taskID)
                 return token
             } catch {
-                await clearAuthenticationTask()
+                await clearAuthenticationTask(taskID: taskID)
                 throw error
             }
         }
         
+        activeTaskID = taskID
         authenticationTask = task
         return try await task.value
     }
     
     func invalidateToken() async {
         accessToken = nil
+        activeTaskID = nil
         authenticationTask?.cancel()
         authenticationTask = nil
     }
     
-    private func setToken(_ token: String) async {
+    private var activeTaskID: UUID?
+    
+    private func setToken(_ token: String, taskID: UUID) async {
+        guard activeTaskID == taskID else { return }
         accessToken = token
+        activeTaskID = nil
         authenticationTask = nil
     }
     
-    private func clearAuthenticationTask() async {
+    private func clearAuthenticationTask(taskID: UUID) async {
+        guard activeTaskID == taskID else { return }
+        activeTaskID = nil
         authenticationTask = nil
     }
 }

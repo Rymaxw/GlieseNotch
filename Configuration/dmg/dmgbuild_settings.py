@@ -1,12 +1,14 @@
 import os
 
 APP_PATH = os.environ.get('DMG_APP_PATH')
-VOLUME_NAME = os.environ.get('DMG_VOLUME_NAME', 'Boring Notch')
+VOLUME_NAME = os.environ.get('DMG_VOLUME_NAME', 'Gliese')
 BACKGROUND = os.environ.get('DMG_BACKGROUND', '')
 BADGE_ICON = os.environ.get('DMG_BADGE_ICON', '')
 
 if not BACKGROUND:
-    base = os.path.join(os.path.dirname(__file__), '.background', 'background.tiff')
+    candidate = os.path.join(os.path.dirname(__file__), '.background', 'background.tiff')
+    if os.path.exists(candidate):
+        BACKGROUND = candidate
 
 volume_name = VOLUME_NAME
 format = 'UDZO'
@@ -22,7 +24,7 @@ window_rect = ((0, 0), (660, 400))
 
 icon_size = 128
 
-app_basename = os.path.basename(APP_PATH) if APP_PATH else 'Boring Notch.app'
+app_basename = os.path.basename(APP_PATH) if APP_PATH else 'Gliese.app'
 icon_locations = {
     app_basename: (150, 180),
     'Applications': (510, 180),

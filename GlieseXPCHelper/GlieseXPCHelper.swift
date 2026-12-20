@@ -1,20 +1,8 @@
 import Foundation
-import ApplicationServices
 import IOKit
 import CoreGraphics
 
 class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
-    
-    @objc func isAccessibilityAuthorized(with reply: @escaping (Bool) -> Void) {
-        reply(AXIsProcessTrusted())
-    }
-
-    @objc func requestAccessibilityAuthorization() {
-    }
-
-    @objc func ensureAccessibilityAuthorization(_ promptIfNeeded: Bool, with reply: @escaping (Bool) -> Void) {
-        reply(AXIsProcessTrusted())
-    }
     
     private class KeyboardBrightnessClient {
         private static let keyboardID: UInt64 = 1
@@ -82,7 +70,16 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
 
     @objc func isScreenBrightnessAvailable(with reply: @escaping (Bool) -> Void) {
         var b: Float = 0
-        reply(displayServicesGetBrightness(displayID: CGMainDisplayID(), out: &b) || ioServiceFor(displayID: CGMainDisplayID()) != nil)
+        if displayServicesGetBrightness(displayID: CGMainDisplayID(), out: &b) {
+            reply(true)
+            return
+        }
+        if let io = ioServiceFor(displayID: CGMainDisplayID()) {
+            IOObjectRelease(io)
+            reply(true)
+            return
+        }
+        reply(false)
     }
 
     @objc func currentScreenBrightness(with reply: @escaping (NSNumber?) -> Void) {
@@ -119,7 +116,8 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
     }
 
     private func displayServicesGetBrightness(displayID: CGDirectDisplayID, out: inout Float) -> Bool {
-        guard let sym = dlsym(DisplayServicesHandle.handle, "DisplayServicesGetBrightness") else { return false }
+        guard let handle = DisplayServicesHandle.handle,
+              let sym = dlsym(handle, "DisplayServicesGetBrightness") else { return false }
         typealias Fn = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
         let fn = unsafeBitCast(sym, to: Fn.self)
         var tmp: Float = 0
@@ -129,7 +127,8 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
     }
 
     private func displayServicesSetBrightness(displayID: CGDirectDisplayID, value: Float) -> Bool {
-        guard let sym = dlsym(DisplayServicesHandle.handle, "DisplayServicesSetBrightness") else { return false }
+        guard let handle = DisplayServicesHandle.handle,
+              let sym = dlsym(handle, "DisplayServicesSetBrightness") else { return false }
         typealias Fn = @convention(c) (CGDirectDisplayID, Float) -> Int32
         let fn = unsafeBitCast(sym, to: Fn.self)
         return fn(displayID, value) == 0

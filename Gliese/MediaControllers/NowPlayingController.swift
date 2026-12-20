@@ -45,9 +45,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         await updatePlaybackInfo()
     }
 
-    private var lastMusicItem:
-        (title: String, artist: String, album: String, duration: TimeInterval, artworkData: Data?)?
-
     private let mediaRemoteBundle: CFBundle
     private let MRMediaRemoteSendCommandFunction: @convention(c) (Int, AnyObject?) -> Void
     private let MRMediaRemoteSetElapsedTimeFunction: @convention(c) (Double) -> Void
@@ -56,7 +53,10 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
 
     private var process: Process?
     private var pipeHandler: JSONLinesPipeHandler?
+    private var setupTask: Task<Void, Never>?
     private var streamTask: Task<Void, Never>?
+    private let stateLock = NSLock()
+    private var isStopped = false
 
     init?() {
         guard
@@ -84,7 +84,9 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         MRMediaRemoteSetRepeatModeFunction = unsafeBitCast(
             MRMediaRemoteSetRepeatModePointer, to: (@convention(c) (Int) -> Void).self)
 
-        Task { await setupNowPlayingObserver() }
+        setupTask = Task { [weak self] in
+            await self?.setupNowPlayingObserver()
+        }
     }
 
     deinit {
@@ -92,22 +94,36 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     }
 
     func stop() {
-        streamTask?.cancel()
-        streamTask = nil
-
-        if let pipeHandler = self.pipeHandler {
-            Task { await pipeHandler.close() }
+        stateLock.lock()
+        if isStopped {
+            stateLock.unlock()
+            return
         }
+        isStopped = true
+        let pendingSetup = setupTask
+        setupTask = nil
+        let pendingStream = streamTask
+        streamTask = nil
+        let activePipe = pipeHandler
+        pipeHandler = nil
+        let activeProcess = process
+        process = nil
+        stateLock.unlock()
 
-        if let process = self.process {
-            if process.isRunning {
-                process.terminate()
-                process.waitUntilExit()
+        pendingSetup?.cancel()
+        pendingStream?.cancel()
+
+        Task.detached(priority: .utility) {
+            await activePipe?.close()
+            if let activeProcess, activeProcess.isRunning {
+                activeProcess.terminate()
+                let pid = activeProcess.processIdentifier
+                try? await Task.sleep(for: .milliseconds(300))
+                if activeProcess.isRunning && pid > 0 {
+                    kill(pid, SIGKILL)
+                }
             }
         }
-
-        self.process = nil
-        self.pipeHandler = nil
     }
 
     func play() async {
@@ -139,23 +155,27 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     }
     
     func toggleShuffle() async {
-        MRMediaRemoteSetShuffleModeFunction(playbackState.isShuffled ? 1 : 3)
-        playbackState.isShuffled.toggle()
+        let wasShuffled = await MainActor.run { self.playbackState.isShuffled }
+        MRMediaRemoteSetShuffleModeFunction(wasShuffled ? 1 : 3)
+        await MainActor.run {
+            self.playbackState.isShuffled.toggle()
+        }
     }
     
     func toggleRepeat() async {
-        let newRepeatMode = (playbackState.repeatMode == .off) ? 3 : (playbackState.repeatMode.rawValue - 1)
-        playbackState.repeatMode = RepeatMode(rawValue: newRepeatMode) ?? .off
+        let newRepeatMode = await MainActor.run { () -> Int in
+            let mode = (self.playbackState.repeatMode == .off) ? 3 : (self.playbackState.repeatMode.rawValue - 1)
+            self.playbackState.repeatMode = RepeatMode(rawValue: mode) ?? .off
+            return mode
+        }
         MRMediaRemoteSetRepeatModeFunction(newRepeatMode)
     }
     
     func setVolume(_ level: Double) async {
-        // MediaRemote framework doesn't provide direct volume control for the active audio session
-        // As a workaround, try to control the currently active music app directly
         let clampedLevel = max(0.0, min(1.0, level))
         let volumePercentage = Int(clampedLevel * 100)
         
-        let bundleID = playbackState.bundleIdentifier
+        let bundleID = await MainActor.run { self.playbackState.bundleIdentifier }
         if bundleID == "com.spotify.client" {
             let runningApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.spotify.client")
             if !runningApps.isEmpty {
@@ -164,11 +184,13 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
             }
         }
         
-        playbackState.volume = clampedLevel
+        await MainActor.run {
+            self.playbackState.volume = clampedLevel
+        }
     }
     
     private func setupNowPlayingObserver() async {
-        let process = Process()
+        guard !Task.isCancelled else { return }
         guard
             let scriptURL = Bundle.main.url(forResource: "mediaremote-adapter", withExtension: "pl"),
             let frameworkPath = Bundle.main.privateFrameworksPath?.appending("/MediaRemoteAdapter.framework")
@@ -176,31 +198,52 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
             assertionFailure("Could not find mediaremote-adapter.pl script or framework path")
             return
         }
-        
+
+        let pipeHandler = JSONLinesPipeHandler()
+        let pipe = await pipeHandler.getPipe()
+
+        stateLock.lock()
+        let stopped = isStopped || Task.isCancelled
+        stateLock.unlock()
+        if stopped {
+            await pipeHandler.close()
+            return
+        }
+
+        let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
         process.arguments = [scriptURL.path, frameworkPath, "stream", "--micros"]
-        
-        let pipeHandler = JSONLinesPipeHandler()
-        process.standardOutput = await pipeHandler.getPipe()
-        
-        self.process = process
-        self.pipeHandler = pipeHandler
+        process.standardOutput = pipe
 
         do {
             try process.run()
-            streamTask = Task { [weak self, pipeHandler] in
+            await pipeHandler.closeWriteEnd()
+
+            stateLock.lock()
+            if isStopped || Task.isCancelled {
+                stateLock.unlock()
+                if process.isRunning { process.terminate() }
+                await pipeHandler.close()
+                return
+            }
+            self.process = process
+            self.pipeHandler = pipeHandler
+            let stream = Task { [weak self, pipeHandler] in
                 await pipeHandler.readJSONLines(as: NowPlayingUpdate.self) { [weak self] update in
                     await self?.handleAdapterUpdate(update)
                 }
             }
+            self.streamTask = stream
+            stateLock.unlock()
         } catch {
+            await pipeHandler.close()
             assertionFailure("Failed to launch mediaremote-adapter.pl: \(error)")
         }
     }
 
     private func handleAdapterUpdate(_ update: NowPlayingUpdate) async {
         let now = Date()
-        let prev = self.playbackState
+        let prev = await MainActor.run { self.playbackState }
         let payload = update.payload
         let diff = update.diff ?? false
 
@@ -236,7 +279,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         let newIsPlaying = payload.playing ?? (diff ? prev.isPlaying : false)
         let newPlaybackRate: Double
         if let explicitRate = payload.playbackRate {
-            // Respect explicit 0.0 (Chromium/Brave buffering/stalled) — do not advance elapsed time while buffering.
             newPlaybackRate = max(0.0, explicitRate)
         } else if diff {
             if payload.playing == true && prev.playbackRate <= 0 {
@@ -251,19 +293,25 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         newPlaybackState.playbackRate = newPlaybackRate
 
         let resumedFromBufferOrPause = (newIsPlaying && newPlaybackRate > 0) && (!prev.isPlaying || prev.playbackRate <= 0)
+        let pausedOrBuffered = prev.isPlaying && prev.playbackRate > 0 && (!newIsPlaying || newPlaybackRate <= 0)
+        let rateChangedWhilePlaying = prev.isPlaying && newIsPlaying && prev.playbackRate > 0 && newPlaybackRate > 0 && newPlaybackRate != prev.playbackRate
         let hasValidPrevAnchor = prev.lastUpdated != .distantPast
-        var advancedOnPause = false
+        let anchorMoment = resolvedTimestamp ?? now
+        var reanchoredWithoutElapsed = false
 
         if let elapsedTime = resolvedElapsed {
             newPlaybackState.currentTime = max(0, elapsedTime)
         } else if trackMetadataChanged {
             newPlaybackState.currentTime = 0
         } else if diff {
-            if payload.playing == false && prev.isPlaying && prev.playbackRate > 0 && hasValidPrevAnchor {
-                let timeSinceLastUpdate = max(0, now.timeIntervalSince(prev.lastUpdated))
-                let computed = prev.currentTime + (prev.playbackRate * timeSinceLastUpdate)
+            if (pausedOrBuffered || rateChangedWhilePlaying) && hasValidPrevAnchor {
+                let dt = max(0, anchorMoment.timeIntervalSince(prev.lastUpdated))
+                let computed = prev.currentTime + (prev.playbackRate * dt)
                 newPlaybackState.currentTime = newPlaybackState.duration > 0 ? min(computed, newPlaybackState.duration) : computed
-                advancedOnPause = true
+                reanchoredWithoutElapsed = true
+            } else if resumedFromBufferOrPause {
+                newPlaybackState.currentTime = prev.currentTime
+                reanchoredWithoutElapsed = true
             } else {
                 newPlaybackState.currentTime = prev.currentTime
             }
@@ -290,8 +338,14 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
             newPlaybackState.artwork = Data(
                 base64Encoded: artworkDataString.trimmingCharacters(in: .whitespacesAndNewlines)
             )
-        } else if !diff {
+        } else if diff && !trackMetadataChanged {
+            newPlaybackState.artwork = prev.artwork
+        } else {
             newPlaybackState.artwork = nil
+        }
+
+        if diff && !trackMetadataChanged {
+            newPlaybackState.isFavorite = prev.isFavorite
         }
 
         if trackMetadataChanged && resolvedElapsed == nil {
@@ -300,14 +354,16 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
             } else {
                 newPlaybackState.lastUpdated = now
             }
-        } else if let ts = resolvedTimestamp {
-            if (advancedOnPause || resumedFromBufferOrPause) && ts <= prev.lastUpdated {
-                newPlaybackState.lastUpdated = now
+        } else if !diff || resolvedElapsed != nil || reanchoredWithoutElapsed || !hasValidPrevAnchor {
+            if let ts = resolvedTimestamp {
+                if reanchoredWithoutElapsed && ts <= prev.lastUpdated {
+                    newPlaybackState.lastUpdated = now
+                } else {
+                    newPlaybackState.lastUpdated = ts
+                }
             } else {
-                newPlaybackState.lastUpdated = ts
+                newPlaybackState.lastUpdated = now
             }
-        } else if !diff || resolvedElapsed != nil || advancedOnPause || resumedFromBufferOrPause || !hasValidPrevAnchor {
-            newPlaybackState.lastUpdated = now
         } else {
             newPlaybackState.lastUpdated = prev.lastUpdated
         }
@@ -320,33 +376,39 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
 
         newPlaybackState.volume = payload.volume ?? (diff ? prev.volume : 0.5)
 
-        self.playbackState = newPlaybackState
-
+        await MainActor.run {
+            self.playbackState = newPlaybackState
+        }
     }
     
-     private func fetchFavoriteStateIfSupported() async {
-         let bundleID = playbackState.bundleIdentifier
-        
-         if bundleID == "com.apple.Music" {
-             let runningApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music")
-             guard !runningApps.isEmpty else { return }
-             
-             let script = """
-             tell application "Music"
-                 try
-                     return favorited of current track
-                 on error
-                     return false
-                 end try
-             end tell
-             """
-             if let result = try? await AppleScriptHelper.execute(script) {
-                 var updated = self.playbackState
-                 updated.isFavorite = result.booleanValue
-                 self.playbackState = updated
-             }
-         }
-     }
+    private func fetchFavoriteStateIfSupported() async {
+        let bundleID = await MainActor.run { self.playbackState.bundleIdentifier }
+        if bundleID == "com.apple.Music" {
+            let runningApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music")
+            guard !runningApps.isEmpty else { return }
+            
+            let script = """
+            tell application "Music"
+                if it is running then
+                    try
+                        return favorited of current track
+                    on error
+                        return false
+                    end try
+                end if
+                return false
+            end tell
+            """
+            if let result = try? await AppleScriptHelper.execute(script) {
+                let isFavorite = result.booleanValue
+                await MainActor.run {
+                    var updated = self.playbackState
+                    updated.isFavorite = isFavorite
+                    self.playbackState = updated
+                }
+            }
+        }
+    }
     
 }
 
@@ -378,7 +440,7 @@ struct NowPlayingPayload: Codable {
 actor JSONLinesPipeHandler {
     private let pipe: Pipe
     private let fileHandle: FileHandle
-    private var buffer = ""
+    private var buffer = Data()
     private var pendingContinuation: CheckedContinuation<Data, Error>?
     private var isClosed = false
     
@@ -389,6 +451,10 @@ actor JSONLinesPipeHandler {
     
     func getPipe() -> Pipe {
         return pipe
+    }
+
+    func closeWriteEnd() {
+        try? pipe.fileHandleForWriting.close()
     }
     
     func readJSONLines<T: Decodable>(as type: T.Type, onLine: @escaping (T) async -> Void) async {
@@ -402,29 +468,22 @@ actor JSONLinesPipeHandler {
     }
     
     private func processLines<T: Decodable>(as type: T.Type, onLine: @escaping (T) async -> Void) async throws {
-        while true {
+        while !Task.isCancelled && !isClosed {
             let data = try await readData()
             guard !data.isEmpty else { break }
-            
-            if let chunk = String(data: data, encoding: .utf8) {
-                buffer.append(chunk)
-                
-                while let range = buffer.range(of: "\n") {
-                    let line = String(buffer[..<range.lowerBound])
-                    buffer = String(buffer[range.upperBound...])
-                    
-                    if !line.isEmpty {
-                        await processJSONLine(line, as: type, onLine: onLine)
-                    }
+
+            buffer.append(data)
+            while let newlineIndex = buffer.firstIndex(of: 0x0A) {
+                let lineData = buffer[buffer.startIndex..<newlineIndex]
+                buffer.removeSubrange(buffer.startIndex...newlineIndex)
+                if !lineData.isEmpty {
+                    await processJSONLineData(Data(lineData), as: type, onLine: onLine)
                 }
             }
         }
     }
-    
-    private func processJSONLine<T: Decodable>(_ line: String, as type: T.Type, onLine: @escaping (T) async -> Void) async {
-        guard let data = line.data(using: .utf8) else {
-            return
-        }
+
+    private func processJSONLineData<T: Decodable>(_ data: Data, as type: T.Type, onLine: @escaping (T) async -> Void) async {
         do {
             let decodedObject = try JSONDecoder().decode(T.self, from: data)
             await onLine(decodedObject)
@@ -433,24 +492,45 @@ actor JSONLinesPipeHandler {
     }
     
     private func readData() async throws -> Data {
-        if isClosed { return Data() }
-        return try await withCheckedThrowingContinuation { continuation in
-            self.pendingContinuation = continuation
-            fileHandle.readabilityHandler = { [weak self] handle in
-                let data = handle.availableData
-                handle.readabilityHandler = nil
-                Task { await self?.completeRead(with: data) }
+        if isClosed || Task.isCancelled { return Data() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if self.isClosed || Task.isCancelled {
+                    continuation.resume(returning: Data())
+                    return
+                }
+                self.pendingContinuation = continuation
+                let handle = self.fileHandle
+                handle.readabilityHandler = { [weak self] readable in
+                    guard let self else {
+                        readable.readabilityHandler = nil
+                        return
+                    }
+                    readable.readabilityHandler = nil
+                    Task { await self.drainAvailableData() }
+                }
             }
+        } onCancel: {
+            Task { await self.cancelPendingRead() }
         }
     }
 
-    private func completeRead(with data: Data) {
-        guard let cont = pendingContinuation else { return }
+    private func drainAvailableData() {
+        guard !isClosed, let cont = pendingContinuation else { return }
         pendingContinuation = nil
+        let data = fileHandle.availableData
         cont.resume(returning: data)
     }
 
+    private func cancelPendingRead() {
+        fileHandle.readabilityHandler = nil
+        guard let cont = pendingContinuation else { return }
+        pendingContinuation = nil
+        cont.resume(returning: Data())
+    }
+
     func close() async {
+        guard !isClosed else { return }
         isClosed = true
         fileHandle.readabilityHandler = nil
         if let cont = pendingContinuation {

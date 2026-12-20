@@ -11,7 +11,7 @@ final class XPCHelperClient: NSObject {
     private var remoteService: RemoteXPCService<BoringNotchXPCHelperProtocol>?
     private var connection: NSXPCConnection?
     private var lastKnownAuthorization: Bool?
-    private var monitoringTask: Task<Void, Never>?
+    private nonisolated(unsafe) var monitoringTask: Task<Void, Never>?
     private var didBecomeActiveObserver: Any?
     
     override init() {
@@ -31,8 +31,8 @@ final class XPCHelperClient: NSObject {
         if let observer = didBecomeActiveObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        monitoringTask?.cancel()
         connection?.invalidate()
-        stopMonitoringAccessibilityAuthorization()
     }
     
     @MainActor
@@ -43,35 +43,37 @@ final class XPCHelperClient: NSObject {
         
         let conn = NSXPCConnection(serviceName: serviceName)
         
-        conn.interruptionHandler = { [weak self] in
+        conn.interruptionHandler = { [weak self, weak conn] in
             Task { @MainActor in
-                self?.connection = nil
-                self?.remoteService = nil
+                guard let self, let conn else { return }
+                conn.invalidate()
+                if self.connection === conn {
+                    self.connection = nil
+                    self.remoteService = nil
+                }
             }
         }
         
-        conn.invalidationHandler = { [weak self] in
+        conn.invalidationHandler = { [weak self, weak conn] in
             Task { @MainActor in
-                self?.connection = nil
-                self?.remoteService = nil
+                guard let self, let conn else { return }
+                if self.connection === conn {
+                    self.connection = nil
+                    self.remoteService = nil
+                }
             }
         }
-        
-        conn.resume()
         
         let service = RemoteXPCService<BoringNotchXPCHelperProtocol>(
             connection: conn,
             remoteInterface: BoringNotchXPCHelperProtocol.self
         )
         
+        conn.resume()
+        
         connection = conn
         remoteService = service
         return service
-    }
-    
-    @MainActor
-    private func getRemoteService() -> RemoteXPCService<BoringNotchXPCHelperProtocol>? {
-        remoteService
     }
     
     @MainActor
@@ -85,11 +87,12 @@ final class XPCHelperClient: NSObject {
         )
     }
 
-    nonisolated func startMonitoringAccessibilityAuthorization(every interval: TimeInterval = 3.0) {
+    @MainActor
+    func startMonitoringAccessibilityAuthorization(every interval: TimeInterval = 3.0) {
         stopMonitoringAccessibilityAuthorization()
-        monitoringTask = Task.detached { [weak self] in
-            guard let self = self else { return }
+        monitoringTask = Task { [weak self] in
             while !Task.isCancelled {
+                guard let self else { break }
                 _ = await self.isAccessibilityAuthorized()
                 do {
                     try await Task.sleep(for: .seconds(interval))
@@ -98,7 +101,8 @@ final class XPCHelperClient: NSObject {
         }
     }
 
-    nonisolated func stopMonitoringAccessibilityAuthorization() {
+    @MainActor
+    func stopMonitoringAccessibilityAuthorization() {
         monitoringTask?.cancel()
         monitoringTask = nil
     }
@@ -109,10 +113,6 @@ final class XPCHelperClient: NSObject {
         connection?.invalidate()
         connection = nil
         remoteService = nil
-    }
-
-    var isMonitoring: Bool {
-        return monitoringTask != nil
     }
     
     nonisolated func requestAccessibilityAuthorization() {

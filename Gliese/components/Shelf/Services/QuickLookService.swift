@@ -14,21 +14,24 @@ final class QuickLookService: ObservableObject {
     private var previewPanel: QLPreviewPanel?
     private var dataSource: QuickLookDataSource?
     private var accessingURLs: [URL] = []
-    private var previewPanelObserver: Any?
+
+    deinit {
+        for url in accessingURLs where url.isFileURL {
+            url.stopAccessingSecurityScopedResource()
+        }
+        NotificationCenter.default.removeObserver(self)
+    }
 
     func show(urls: [URL], selectFirst: Bool = true, slideshow: Bool = false) {
         guard !urls.isEmpty else { return }
         stopAccessingCurrentURLs()
         accessingURLs = urls.filter { url in
-            if url.isFileURL {
-                return url.startAccessingSecurityScopedResource()
-            }
-            return true
+            url.isFileURL && url.startAccessingSecurityScopedResource()
         }
-        self.urls = accessingURLs
+        self.urls = urls
         self.isQuickLookOpen = true
         if selectFirst {
-            self.selectedURL = accessingURLs.first
+            self.selectedURL = urls.first
         }
         let panel = QLPreviewPanel.shared()
         if let prev = previewPanel {
@@ -53,7 +56,7 @@ final class QuickLookService: ObservableObject {
     }
     
     private func stopAccessingCurrentURLs() {
-        NSLog("Stopping access to \(accessingURLs.count) URLs")
+        NSLog("Stopping access to %ld URLs", accessingURLs.count)
         for url in accessingURLs where url.isFileURL {
             url.stopAccessingSecurityScopedResource()
         }

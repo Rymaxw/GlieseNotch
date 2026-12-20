@@ -203,4 +203,22 @@ struct LRCParserTests {
             "I <3 you <chorus>"
         ])
     }
+
+    @Test("preserves bracketed lyric text after timestamps and untimed bracket-prefixed lines")
+    func preservesBracketedLyrics() throws {
+        let timed = try lines("""
+        [00:15.00][Chorus] We will rock you
+        [00:20.00][Guitar Solo]
+        [00:25.00][x2] Repeat
+        """)
+        #expect(timed.lines.map(\.text) == ["[Chorus] We will rock you", "[Guitar Solo]", "[x2] Repeat"])
+
+        let untimed = try LRCParser.parse("[Chorus] Oh baby\nJust words")
+        guard case .untimed(let text, let count) = untimed else {
+            Issue.record("expected untimed outcome")
+            return
+        }
+        #expect(count == 2)
+        #expect(text == "[Chorus] Oh baby\nJust words")
+    }
 }

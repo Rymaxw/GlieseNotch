@@ -111,6 +111,7 @@ struct SourceCoordinatorAutoTests {
         let snap = c.snapshot()
         #expect(snap.selected == nil)
         #expect(!snap.selectedAvailable)
+        #expect(c.revision == 2)
     }
 }
 

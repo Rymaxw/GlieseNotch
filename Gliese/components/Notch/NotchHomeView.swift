@@ -132,7 +132,7 @@ struct MusicControlsView: View {
     }
 
     private var musicSlider: some View {
-        TimelineView(.animation(minimumInterval: musicManager.playbackRate > 0 ? 0.1 : nil)) { timeline in
+        TimelineView(.animation(minimumInterval: 0.1, paused: musicManager.playbackRate <= 0)) { timeline in
             MusicSliderView(
                 sliderValue: $sliderValue,
                 duration: $musicManager.songDuration,
@@ -351,22 +351,12 @@ struct VolumeControlView: View {
 
 struct NotchHomeView: View {
     @EnvironmentObject var vm: BoringViewModel
-    @ObservedObject var coordinator = BoringViewCoordinator.shared
     let albumArtNamespace: Namespace.ID
 
     var body: some View {
-        Group {
-            if !coordinator.firstLaunch {
-                mainContent
-            }
-        }
-        .transition(.opacity)
-    }
-
-    private var mainContent: some View {
         MusicPlayerView(albumArtNamespace: albumArtNamespace)
-        .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .top)), removal: .opacity))
-        .blur(radius: vm.notchState == .closed ? 30 : 0)
+            .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .top)), removal: .opacity))
+            .blur(radius: vm.notchState == .closed ? 30 : 0)
     }
 }
 
@@ -383,12 +373,16 @@ struct MusicSliderView: View {
     let isPlaying: Bool
     var onValueChange: (Double) -> Void
 
+    private var safeDuration: Double {
+        guard duration.isFinite, duration > 0 else { return 0 }
+        return duration
+    }
 
     var body: some View {
         VStack {
             CustomSlider(
                 value: $sliderValue,
-                range: 0...duration,
+                range: 0...safeDuration,
                 color: Defaults[.sliderColor] == SliderColorEnum.albumArt
                     ? Color(nsColor: color).ensureMinimumBrightness(factor: 0.8)
                     : Defaults[.sliderColor] == SliderColorEnum.accent ? .effectiveAccent : .white,
@@ -401,7 +395,7 @@ struct MusicSliderView: View {
             HStack {
                 Text(timeString(from: sliderValue))
                 Spacer()
-                Text(timeString(from: duration))
+                Text(timeString(from: safeDuration))
             }
             .fontWeight(.medium)
             .foregroundColor(
@@ -411,14 +405,16 @@ struct MusicSliderView: View {
             .font(.caption)
         }
         .onChange(of: currentDate) {
-           guard !dragging, timestampDate.timeIntervalSince(lastDragged) > -1 else { return }
+            guard !dragging, timestampDate.timeIntervalSince(lastDragged) > -1 else { return }
             sliderValue = MusicManager.shared.estimatedPlaybackPosition(at: currentDate)
         }
     }
 
     func timeString(from seconds: Double) -> String {
-        let totalMinutes = Int(seconds) / 60
-        let remainingSeconds = Int(seconds) % 60
+        let clamped = seconds.isFinite ? max(0, seconds) : 0
+        let totalSeconds = Int(clamped)
+        let totalMinutes = totalSeconds / 60
+        let remainingSeconds = totalSeconds % 60
         let hours = totalMinutes / 60
         let minutes = totalMinutes % 60
 
@@ -445,8 +441,10 @@ struct CustomSlider: View {
             let height = CGFloat(dragging ? 9 : 5)
             let rangeSpan = range.upperBound - range.lowerBound
 
-            let progress = rangeSpan == .zero ? 0 : (value - range.lowerBound) / rangeSpan
-            let filledTrackWidth = min(max(progress, 0), 1) * width
+            let progress = (!rangeSpan.isFinite || rangeSpan <= 0 || !value.isFinite)
+                ? 0
+                : (value - range.lowerBound) / rangeSpan
+            let filledTrackWidth = width > 0 ? min(max(progress, 0), 1) * width : 0
 
             ZStack(alignment: .leading) {
                 Rectangle()
@@ -463,12 +461,16 @@ struct CustomSlider: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { gesture in
+                        guard width > 0, rangeSpan.isFinite, rangeSpan > 0 else { return }
                         withAnimation {
                             dragging = true
                         }
-                        let newValue = range.lowerBound + Double(gesture.location.x / width) * rangeSpan
-                        value = min(max(newValue, range.lowerBound), range.upperBound)
-                        onDragChange?(value)
+                        let ratio = min(max(Double(gesture.location.x / width), 0), 1)
+                        let newValue = range.lowerBound + ratio * rangeSpan
+                        if newValue.isFinite {
+                            value = min(max(newValue, range.lowerBound), range.upperBound)
+                            onDragChange?(value)
+                        }
                     }
                     .onEnded { _ in
                         onValueChange?(value)

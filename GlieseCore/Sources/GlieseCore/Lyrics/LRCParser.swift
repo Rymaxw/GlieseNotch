@@ -80,15 +80,22 @@ public enum LRCParser {
             while rest.first == "[" {
                 guard let close = rest.firstIndex(of: "]") else { break }
                 let token = String(rest[rest.index(after: rest.startIndex)..<close]).trimmingCharacters(in: .whitespaces)
-                if token.count <= tokenCap {
-                    if let t = parseTimestamp(token) {
-                        timestamps.append(t)
-                    } else if timestamps.isEmpty {
-                        sawToken = true
+                let afterClose = rest[rest.index(after: close)...]
+                let trailingTrimmed = afterClose.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+                if token.count <= tokenCap, let t = parseTimestamp(token) {
+                    timestamps.append(t)
+                    rest = afterClose
+                } else if !timestamps.isEmpty {
+                    break
+                } else if trailingTrimmed.isEmpty || isTagLikeToken(token) {
+                    sawToken = true
+                    if token.count <= tokenCap {
                         record(token, metadata: &metadata, unknown: &unknown)
                     }
+                    rest = afterClose
+                } else {
+                    break
                 }
-                rest = rest[rest.index(after: close)...]
             }
 
             if !timestamps.isEmpty {
@@ -205,6 +212,13 @@ private func stripInlineWordTimestamps(_ input: String) -> String {
 
 private func isDigits<S: StringProtocol>(_ s: S) -> Bool {
     !s.isEmpty && s.allSatisfy { $0.isASCII && $0.isNumber }
+}
+
+private func isTagLikeToken(_ token: String) -> Bool {
+    guard let colon = token.firstIndex(of: ":") else { return false }
+    let key = token[..<colon].trimmingCharacters(in: .whitespaces)
+    guard !key.isEmpty, key.count <= 16 else { return false }
+    return key.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
 }
 
 private func parseOffsetMilliseconds(_ raw: String) -> Int? {

@@ -10,7 +10,8 @@ let package = Package(
         .library(name: "GlieseCore", targets: ["GlieseCore"])
     ],
     targets: [
-        .target(name: "GlieseCore", path: "Sources/GlieseCore"),
+        .target(name: "GlieseAtomics", path: "Sources/GlieseAtomics"),
+        .target(name: "GlieseCore", dependencies: ["GlieseAtomics"], path: "Sources/GlieseCore"),
         .testTarget(name: "GlieseCoreTests", dependencies: ["GlieseCore"], path: "Tests/GlieseCoreTests")
     ]
 )

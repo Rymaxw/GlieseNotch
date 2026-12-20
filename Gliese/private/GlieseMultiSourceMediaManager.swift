@@ -35,6 +35,8 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
 
     private var sourceCoordinator = SourceCoordinator()
     private var pollTask: Task<Void, Never>?
+    private var spotifyPollTask: Task<Void, Never>?
+    private var spotifyPollGeneration: UInt64 = 0
     private var spotifyObserver: NSObjectProtocol?
     private var systemNowPlayingBundleID: String? = nil
     private var systemNowPlayingIsPlaying: Bool = false
@@ -48,6 +50,8 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
     func stop() {
         pollTask?.cancel()
         pollTask = nil
+        spotifyPollTask?.cancel()
+        spotifyPollTask = nil
         if let spotifyObserver {
             DistributedNotificationCenter.default().removeObserver(spotifyObserver)
             self.spotifyObserver = nil
@@ -73,9 +77,23 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
     func setMode(_ newMode: SourceMode) {
         mode = newMode
         sourceCoordinator.setMode(newMode)
+        if case .auto = newMode {
+            reseedCoordinatorFromSources()
+        }
         selectionSnapshot = sourceCoordinator.snapshot()
         lastControlStatusMessage = nil
         applySelectedSourceToMusicManager()
+    }
+
+    private func reseedCoordinatorFromSources() {
+        for provider in SourceProvider.allCases {
+            guard let desc = sources[provider], desc.isRunning else { continue }
+            if desc.isPlaying {
+                sourceCoordinator.handle(.startedPlaying(desc.id))
+            } else if !desc.title.isEmpty {
+                sourceCoordinator.handle(.paused(desc.id))
+            }
+        }
     }
 
     func selectProvider(_ provider: SourceProvider?) {
@@ -109,9 +127,13 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
         let sourceID = SourceID(provider: provider)
         let previous = sources[provider]
 
-        let cleanTitle = (state.title == "I'm Handsome" && state.artist == "Me") ? "" : state.title
-        let cleanArtist = (state.title == "I'm Handsome" && state.artist == "Me") ? "" : state.artist
-        let cleanAlbum = (state.album == "Self Love" && cleanTitle.isEmpty) ? "" : state.album
+        let cleanTitle = state.title
+        let cleanArtist = state.artist
+        let cleanAlbum = state.album
+        let sameTrack = previous?.title == cleanTitle
+            && previous?.artist == cleanArtist
+            && previous?.album == cleanAlbum
+        let resolvedArtwork = state.artwork ?? (sameTrack ? previous?.artwork : nil)
 
         let descriptor = SourceDescriptor(
             id: sourceID,
@@ -127,7 +149,7 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
             elapsedTime: max(0, state.currentTime),
             playbackRate: state.playbackRate,
             timestampDate: state.lastUpdated == .distantPast ? Date() : state.lastUpdated,
-            artwork: state.artwork ?? previous?.artwork,
+            artwork: resolvedArtwork,
             revision: UUID()
         )
         sources[provider] = descriptor
@@ -195,9 +217,34 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
             selectionSnapshot = newSnapshot
         }
 
+        if let sysPID = systemNowPlayingPID,
+           let sysApp = NSRunningApplication(processIdentifier: sysPID),
+           sysApp.isTerminated {
+            systemNowPlayingPID = nil
+            systemNowPlayingBundleID = nil
+            systemNowPlayingIsPlaying = false
+        } else if let sysPID = systemNowPlayingPID,
+                  NSRunningApplication(processIdentifier: sysPID) == nil {
+            systemNowPlayingPID = nil
+            systemNowPlayingBundleID = nil
+            systemNowPlayingIsPlaying = false
+        }
+
         if spotifyIsRunning {
-            Task {
-                await pollSpotifyIfAuthorized()
+            scheduleSpotifyPoll()
+        }
+    }
+
+    private func scheduleSpotifyPoll() {
+        guard spotifyPollTask == nil else { return }
+        spotifyPollGeneration &+= 1
+        let gen = spotifyPollGeneration
+        spotifyPollTask = Task { [weak self] in
+            await self?.pollSpotifyIfAuthorized(generation: gen)
+            await MainActor.run {
+                if self?.spotifyPollGeneration == gen {
+                    self?.spotifyPollTask = nil
+                }
             }
         }
     }
@@ -205,6 +252,13 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
     func executeCommand(_ command: MediaControlPolicy.Command) async -> Bool {
         lastControlStatusMessage = nil
         refreshRunningSources()
+
+        if case .auto = mode,
+           let activeBundle = systemNowPlayingBundleID,
+           !activeBundle.isEmpty,
+           provider(for: activeBundle) == nil {
+            return false
+        }
 
         let targetProvider = selectedProvider
             ?? activeProviders.first(where: { sources[$0]?.isPlaying == true })
@@ -223,8 +277,7 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
             isPlaying: descriptor.isPlaying
         )
 
-        let hasAutomation = checkAutomationPermission(bundleIdentifier: descriptor.bundleIdentifier)
-        let automationAccess: MediaControlPolicy.AutomationAccessState = hasAutomation ? .granted : .requiresConsent
+        let automationAccess = await checkAutomationAccess(bundleIdentifier: descriptor.bundleIdentifier)
         let decision = MediaControlPolicy.resolveDispatchRoute(
             command: command,
             requested: targetContext,
@@ -291,6 +344,11 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
         guard let userInfo else { return }
         let stateStr = (userInfo["Player State"] as? String) ?? ""
         if stateStr == "Stopped" {
+            if var spotify = sources[.spotify] {
+                spotify.isPlaying = false
+                spotify.playbackRate = 0
+                sources[.spotify] = spotify
+            }
             sourceCoordinator.handle(.stopped(SourceID(provider: .spotify)))
             let newSnapshot = sourceCoordinator.snapshot()
             if selectionSnapshot != newSnapshot {
@@ -344,8 +402,9 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
         MusicManager.shared.applyExternalSourceSnapshot(state)
     }
 
-    private func pollSpotifyIfAuthorized() async {
-        guard checkAutomationPermission(bundleIdentifier: MediaControlPolicy.spotifyBundleID) else { return }
+    private func pollSpotifyIfAuthorized(generation: UInt64? = nil) async {
+        let access = await checkAutomationAccess(bundleIdentifier: MediaControlPolicy.spotifyBundleID)
+        guard access == .granted, !Task.isCancelled else { return }
         let script = """
         tell application id "com.spotify.client"
             if it is running then
@@ -363,6 +422,8 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
         return ""
         """
         guard let descriptor = try? await AppleScriptHelper.execute(script),
+              !Task.isCancelled,
+              (generation == nil || generation == spotifyPollGeneration),
               let raw = descriptor.stringValue,
               !raw.isEmpty else { return }
 
@@ -434,27 +495,35 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
         return true
     }
 
-    private func checkAutomationPermission(bundleIdentifier: String) -> Bool {
-        guard let data = bundleIdentifier.data(using: .utf8) else { return false }
-        let targetDesc = data.withUnsafeBytes { rawBuffer -> AEAddressDesc in
-            var desc = AEAddressDesc()
-            if let base = rawBuffer.baseAddress {
-                AECreateDesc(typeApplicationBundleID, base, rawBuffer.count, &desc)
+    private func checkAutomationAccess(bundleIdentifier: String) async -> MediaControlPolicy.AutomationAccessState {
+        await Task.detached(priority: .utility) {
+            guard let data = bundleIdentifier.data(using: .utf8) else { return MediaControlPolicy.AutomationAccessState.requiresConsent }
+            let targetDesc = data.withUnsafeBytes { rawBuffer -> AEAddressDesc in
+                var desc = AEAddressDesc()
+                if let base = rawBuffer.baseAddress {
+                    AECreateDesc(typeApplicationBundleID, base, rawBuffer.count, &desc)
+                }
+                return desc
             }
-            return desc
-        }
-        defer {
-            var mutableDesc = targetDesc
-            AEDisposeDesc(&mutableDesc)
-        }
-        var mutableTarget = targetDesc
-        let status = AEDeterminePermissionToAutomateTarget(
-            &mutableTarget,
-            typeWildCard,
-            typeWildCard,
-            false
-        )
-        return status == noErr
+            defer {
+                var mutableDesc = targetDesc
+                AEDisposeDesc(&mutableDesc)
+            }
+            var mutableTarget = targetDesc
+            let status = AEDeterminePermissionToAutomateTarget(
+                &mutableTarget,
+                typeWildCard,
+                typeWildCard,
+                false
+            )
+            if status == noErr {
+                return .granted
+            }
+            if status == OSStatus(errAEEventNotPermitted) {
+                return .denied
+            }
+            return .requiresConsent
+        }.value
     }
 
     private func executeSpotifyAppleEvent(command: MediaControlPolicy.Command) async -> Bool {
@@ -513,7 +582,7 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
             tell application id "com.brave.Browser"
                 repeat with w in windows
                     repeat with t in tabs of w
-                        if URL of t starts with "https://music.youtube.com" then
+                        if URL of t is "https://music.youtube.com" or URL of t starts with "https://music.youtube.com/" then
                             return execute t javascript "\(jsSnippet.replacingOccurrences(of: "\"", with: "\\\""))"
                         end if
                     end repeat
@@ -526,7 +595,7 @@ final class GlieseMultiSourceMediaManager: ObservableObject {
             tell application id "com.apple.Safari"
                 repeat with w in windows
                     repeat with t in tabs of w
-                        if URL of t starts with "https://music.youtube.com" then
+                        if URL of t is "https://music.youtube.com" or URL of t starts with "https://music.youtube.com/" then
                             return do JavaScript "\(jsSnippet.replacingOccurrences(of: "\"", with: "\\\""))" in t
                         end if
                     end repeat

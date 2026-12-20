@@ -121,7 +121,7 @@ public struct SourceCoordinator: Equatable {
                 let candidates = playing
                 selected = candidates.count == 1 ? candidates.first : newestPlaying(excluding: nil)
                 if candidates.count > 1 { ambiguous = true } else if candidates.isEmpty { ambiguous = false }
-                if selected != nil { revision += 1 }
+                revision += 1
             }
         case .metadataUpdate:
             break

@@ -88,8 +88,7 @@ final class GlieseLyricsManager: ObservableObject {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard !trimmedTitle.isEmpty,
-              !(trimmedTitle == "I'm Handsome" && trimmedArtist == "Me") else {
+        guard !trimmedTitle.isEmpty else {
             fetchTask?.cancel()
             requestTracker.cancelActiveRequest()
             lastLookupWasTransientFailure = false
@@ -216,6 +215,10 @@ final class GlieseLyricsManager: ObservableObject {
             let safeTitle = sanitizeFilename(title)
             let targetName = safeArtist.isEmpty ? "\(safeTitle).lrc" : "\(safeArtist) - \(safeTitle).lrc"
             let destURL = lyricsDirectoryURL.appendingPathComponent(targetName)
+            guard Self.isStrictlyInside(destURL, parent: lyricsDirectoryURL) else {
+                state = .notFound(reason: "Invalid local .lrc filename")
+                return
+            }
             do {
                 let data = try Data(contentsOf: sourceURL)
                 _ = try LRCParser.parse(data)
@@ -242,7 +245,13 @@ final class GlieseLyricsManager: ObservableObject {
               trackKey == currentTrackKey else { return }
         state = .loading
 
-        if let localRaw = findLocalLRCContent(title: query.title, artist: query.artist) {
+        let directory = lyricsDirectoryURL
+        if let localRaw = await Task.detached(priority: .utility, operation: {
+            Self.findLocalLRCContent(in: directory, title: query.title, artist: query.artist)
+        }).value {
+            guard !Task.isCancelled,
+                  generation == requestTracker.currentGeneration,
+                  trackKey == currentTrackKey else { return }
             applyParsedLyrics(raw: localRaw, sourceLabel: "Local .lrc", initialOffset: initialOffset)
             return
         }
@@ -323,8 +332,6 @@ final class GlieseLyricsManager: ObservableObject {
         userOffsetSeconds = timeline.userOffsetSeconds
         isFollowing = timeline.isFollowing
         state = .synced(timeline, sourceLabel: sourceLabel)
-        MusicManager.shared.syncedLyrics = lrcFile.linesWithFileOffsetApplied().map { ($0.timestampSeconds, $0.text) }
-        MusicManager.shared.currentLyrics = lrcFile.lines.map { $0.text }.joined(separator: "\n")
     }
 
     private func applyParsedLyrics(raw: String, sourceLabel: String, initialOffset: Double) {
@@ -337,8 +344,6 @@ final class GlieseLyricsManager: ObservableObject {
             applyTimedLRC(lrcFile, sourceLabel: sourceLabel, initialOffset: initialOffset)
         case .untimed(let text, _):
             state = .plainText(text, sourceLabel: sourceLabel)
-            MusicManager.shared.syncedLyrics = []
-            MusicManager.shared.currentLyrics = text
         case .empty:
             state = .notFound(reason: "Empty .lrc file")
         }
@@ -347,8 +352,6 @@ final class GlieseLyricsManager: ObservableObject {
     private func applyCandidate(_ candidate: LRCLIBCandidate, sourceLabel: String, initialOffset: Double) {
         if candidate.instrumental {
             state = .instrumental(sourceLabel: sourceLabel)
-            MusicManager.shared.syncedLyrics = []
-            MusicManager.shared.currentLyrics = "Instrumental"
             return
         }
         if let synced = candidate.syncedLyrics, !synced.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -360,8 +363,6 @@ final class GlieseLyricsManager: ObservableObject {
                 case .untimed(let text, _):
                     if candidate.plainLyrics?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
                         state = .plainText(text, sourceLabel: sourceLabel)
-                        MusicManager.shared.syncedLyrics = []
-                        MusicManager.shared.currentLyrics = text
                         return
                     }
                 case .empty:
@@ -371,46 +372,88 @@ final class GlieseLyricsManager: ObservableObject {
         }
         if let plain = candidate.plainLyrics, !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             state = .plainText(plain, sourceLabel: sourceLabel)
-            MusicManager.shared.syncedLyrics = []
-            MusicManager.shared.currentLyrics = plain
             return
         }
         state = .notFound(reason: "No lyrics available")
     }
 
-    private func findLocalLRCContent(title: String, artist: String) -> String? {
-        let fm = FileManager.default
-        let safeArtist = sanitizeFilename(artist)
-        let safeTitle = sanitizeFilename(title)
+    private static let maxCacheFiles = 200
+    private static let maxCacheBytes = 10 * 1024 * 1024
 
-        let directCandidates = [
-            "\(safeArtist) - \(safeTitle).lrc",
-            "\(safeTitle).lrc",
-            "\(artist) - \(title).lrc",
-            "\(title).lrc",
-        ]
+    nonisolated private static func isStrictlyInside(_ candidate: URL, parent: URL) -> Bool {
+        let resolvedParent = parent.standardizedFileURL.resolvingSymlinksInPath().path
+        let resolvedCandidate = candidate.standardizedFileURL.resolvingSymlinksInPath().path
+        let prefix = resolvedParent.hasSuffix("/") ? resolvedParent : resolvedParent + "/"
+        return resolvedCandidate.hasPrefix(prefix)
+    }
+
+    nonisolated private static func sanitizeFilenameStatic(_ input: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/\\?%*|\"<>:").union(.controlCharacters)
+        var cleaned = input
+            .components(separatedBy: invalid)
+            .joined(separator: "_")
+            .replacingOccurrences(of: "..", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix(".") {
+            cleaned.removeFirst()
+        }
+        return cleaned
+    }
+
+    nonisolated private static func readBoundedUTF8(at url: URL, parent: URL) -> String? {
+        guard isStrictlyInside(url, parent: parent) else { return nil }
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              let fileSize = values.fileSize,
+              fileSize > 0,
+              fileSize <= LRCParser.defaultByteLimit,
+              let data = try? Data(contentsOf: url),
+              data.count <= LRCParser.defaultByteLimit,
+              let str = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return str
+    }
+
+    nonisolated private static func findLocalLRCContent(in directory: URL, title: String, artist: String) -> String? {
+        let fm = FileManager.default
+        let safeArtist = sanitizeFilenameStatic(artist)
+        let safeTitle = sanitizeFilenameStatic(title)
+        guard !safeTitle.isEmpty else { return nil }
+
+        var directCandidates: [String] = []
+        if !safeArtist.isEmpty {
+            directCandidates.append("\(safeArtist) - \(safeTitle).lrc")
+        }
+        directCandidates.append("\(safeTitle).lrc")
 
         for name in directCandidates {
-            let url = lyricsDirectoryURL.appendingPathComponent(name)
-            if let data = try? Data(contentsOf: url),
-               let str = String(data: data, encoding: .utf8) {
+            let url = directory.appendingPathComponent(name)
+            if let str = readBoundedUTF8(at: url, parent: directory) {
                 return str
             }
         }
 
-        guard let files = try? fm.contentsOfDirectory(at: lyricsDirectoryURL, includingPropertiesForKeys: nil) else {
+        guard let files = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]
+        ) else {
             return nil
         }
+        let sortedFiles = files
+            .filter { $0.pathExtension.lowercased() == "lrc" }
+            .sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
+
         let normTitle = LyricsMatcher.normalizeText(title)
         let normArtist = LyricsMatcher.normalizeText(artist)
+        let normCombined = normArtist.isEmpty ? "" : "\(normArtist) \(normTitle)"
 
-        for fileURL in files where fileURL.pathExtension.lowercased() == "lrc" {
+        guard !normTitle.isEmpty else { return nil }
+        for fileURL in sortedFiles {
             let stem = LyricsMatcher.normalizeText(fileURL.deletingPathExtension().lastPathComponent)
-            if !normTitle.isEmpty && stem.contains(normTitle) && (normArtist.isEmpty || stem.contains(normArtist)) {
-                if let data = try? Data(contentsOf: fileURL),
-                   let str = String(data: data, encoding: .utf8) {
-                    return str
-                }
+            let matchesExact = (!normCombined.isEmpty && stem == normCombined) || stem == normTitle
+            if matchesExact, let str = readBoundedUTF8(at: fileURL, parent: directory) {
+                return str
             }
         }
         return nil
@@ -592,6 +635,38 @@ final class GlieseLyricsManager: ObservableObject {
         )
         if let data = try? JSONEncoder().encode(dto) {
             try? data.write(to: cacheFileURL(forKey: key), options: .atomic)
+            pruneCacheIfNeeded()
+        }
+    }
+
+    private func pruneCacheIfNeeded() {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(
+            at: cacheDirectoryURL,
+            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
+        ) else {
+            return
+        }
+
+        var entries: [(url: URL, modified: Date, size: Int)] = []
+        var totalSize = 0
+        for file in files {
+            guard let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]),
+                  values.isRegularFile == true else { continue }
+            let size = values.fileSize ?? 0
+            totalSize += size
+            entries.append((file, values.contentModificationDate ?? .distantPast, size))
+        }
+
+        guard entries.count > Self.maxCacheFiles || totalSize > Self.maxCacheBytes else { return }
+        entries.sort { $0.modified < $1.modified }
+
+        var remainingCount = entries.count
+        for entry in entries {
+            guard remainingCount > Self.maxCacheFiles || totalSize > Self.maxCacheBytes else { break }
+            try? fm.removeItem(at: entry.url)
+            remainingCount -= 1
+            totalSize -= entry.size
         }
     }
 
@@ -610,11 +685,7 @@ final class GlieseLyricsManager: ObservableObject {
     }
 
     private func sanitizeFilename(_ input: String) -> String {
-        let invalid = CharacterSet(charactersIn: "/\\?%*|\"<>:")
-        return input
-            .components(separatedBy: invalid)
-            .joined(separator: "_")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        Self.sanitizeFilenameStatic(input)
     }
 
     private func humanizeRejection(_ reason: LyricsMatchDecision.RejectionReason) -> String {
@@ -668,10 +739,9 @@ struct GlieseInlineLyricsView: View {
             .onChange(of: context.date, initial: true) { _, _ in
                 update(line: line, position: position)
             }
-            .onChange(of: line) { _, newLine in update(line: newLine, position: position) }
             .onChange(of: music.isPlaying) { _, _ in update(line: line, position: position) }
-            .onChange(of: position) { _, newPosition in update(line: line, position: newPosition) }
             .onChange(of: reduceMotion) { _, _ in update(line: line, position: position) }
+            .onChange(of: lyrics.currentTrackKey) { _, _ in update(line: line, position: position) }
         }
         .transaction { $0.animation = nil }
     }

@@ -20,8 +20,10 @@ struct BoringHeader: View {
             .zIndex(2)
 
             if vm.notchState == .open {
+                let targetScreen = vm.screenUUID.flatMap { NSScreen.screen(withUUID: $0) }
+                    ?? NSScreen.screen(withUUID: coordinator.selectedScreenUUID)
                 Rectangle()
-                    .fill(NSScreen.screen(withUUID: coordinator.selectedScreenUUID)?.safeAreaInsets.top ?? 0 > 0 ? .black : .clear)
+                    .fill((targetScreen?.safeAreaInsets.top ?? 0) > 0 ? .black : .clear)
                     .frame(width: vm.closedNotchSize.width)
                     .mask {
                         NotchShape()
@@ -68,9 +70,9 @@ struct BoringHeader: View {
 
     func isHUDType(_ type: SneakContentType) -> Bool {
         switch type {
-        case .volume, .brightness, .backlight, .mic:
+        case .volume, .brightness, .backlight:
             return true
-        default:
+        case .music:
             return false
         }
     }

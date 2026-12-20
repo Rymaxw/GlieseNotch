@@ -39,9 +39,11 @@ struct ShelfDropService {
         }
         
         if let data = await provider.loadData() {
-            if let tempDataURL = await TemporaryFileStorageService.shared.createTempFile(for: .data(data, suggestedName: provider.suggestedName)),
-               let bookmark = createBookmark(for: tempDataURL) {
-                return await ShelfItem(kind: .file(bookmark: bookmark), isTemporary: true)
+            if let tempDataURL = await TemporaryFileStorageService.shared.createTempFile(for: .data(data, suggestedName: provider.suggestedName)) {
+                if let bookmark = createBookmark(for: tempDataURL) {
+                    return await ShelfItem(kind: .file(bookmark: bookmark), isTemporary: true)
+                }
+                TemporaryFileStorageService.shared.removeTemporaryFileIfNeeded(at: tempDataURL)
             }
             return nil
         }

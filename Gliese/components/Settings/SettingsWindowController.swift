@@ -1,11 +1,9 @@
 import AppKit
 import SwiftUI
 import Defaults
-import Sparkle
 
 class SettingsWindowController: NSWindowController {
     static let shared = SettingsWindowController()
-    private var updaterController: SPUStandardUpdaterController?
     
     private init() {
         super.init(window: nil)
@@ -13,14 +11,6 @@ class SettingsWindowController: NSWindowController {
     
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
-    }
-    
-    func setUpdaterController(_ controller: SPUStandardUpdaterController) {
-        let didChange = self.updaterController !== controller
-        self.updaterController = controller
-        if window != nil && didChange {
-            setupWindow()
-        }
     }
 
     private func ensureWindowIfNeeded() {
@@ -38,7 +28,7 @@ class SettingsWindowController: NSWindowController {
     private func setupWindow() {
         guard let window = window else { return }
         
-        window.title = "Boring Notch Settings"
+        window.title = "Gliese Settings"
         window.titlebarAppearsTransparent = false
         window.titleVisibility = .visible
         window.toolbarStyle = .unified
@@ -50,9 +40,9 @@ class SettingsWindowController: NSWindowController {
         window.isExcludedFromWindowsMenu = false
         
         window.isRestorable = true
-        window.identifier = NSUserInterfaceItemIdentifier("BoringNotchSettingsWindow")
+        window.identifier = NSUserInterfaceItemIdentifier("GlieseSettingsWindow")
         
-        let settingsView = SettingsView(updaterController: updaterController)
+        let settingsView = SettingsView()
         let hostingView = NSHostingView(rootView: settingsView)
         window.contentView = hostingView
         

@@ -175,31 +175,38 @@ public struct ClipboardMemoryStore: Sendable {
         }
 
         let kind: ClipboardEntry.Kind
-        let byteCount = payload.byteCount
+        let normalizedPayload: ClipboardEntry.Payload
         switch payload {
         case .text(let s), .link(let s):
             let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return .ignoredEmptyPayload }
+            if Self.looksLikeHTTPURL(trimmed) {
+                kind = .link
+                normalizedPayload = .link(trimmed)
+            } else {
+                kind = .text
+                normalizedPayload = payload
+            }
+            let byteCount = normalizedPayload.byteCount
             guard byteCount <= maxTextBytes, byteCount <= maxTotalBytes else {
                 return .ignoredPayloadExceedsLimit
             }
-            if Self.looksLikeHTTPURL(trimmed) {
-                kind = .link
-            } else {
-                kind = .text
-            }
         case .image(let data, let width, let height, _):
             guard !data.isEmpty else { return .ignoredEmptyPayload }
+            let byteCount = payload.byteCount
             guard byteCount <= maxImageBytes, byteCount <= maxTotalBytes else {
                 return .ignoredPayloadExceedsLimit
             }
-            guard width > 0, height > 0, (width * height) <= maxImagePixels else {
+            let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
+            guard width > 0, height > 0, !overflow, pixels <= maxImagePixels else {
                 return .ignoredImageDimensionsExceedLimit
             }
             kind = .image
+            normalizedPayload = payload
         }
 
-        let fingerprint = Self.computeFingerprint(for: payload)
+        let byteCount = normalizedPayload.byteCount
+        let fingerprint = Self.computeFingerprint(for: normalizedPayload)
         if fingerprint == lastSelfCopiedFingerprint {
             lastSelfCopiedFingerprint = nil
             return .ignoredDuplicateConsecutiveOrSelfCopy
@@ -214,13 +221,6 @@ public struct ClipboardMemoryStore: Sendable {
             }
             let removed = entries.remove(at: evictIdx)
             totalBytes = max(0, totalBytes - removed.payload.byteCount)
-        }
-
-        let normalizedPayload: ClipboardEntry.Payload
-        if case .text(let s) = payload, kind == .link {
-            normalizedPayload = .link(s.trimmingCharacters(in: .whitespacesAndNewlines))
-        } else {
-            normalizedPayload = payload
         }
 
         let entry = ClipboardEntry(
@@ -268,8 +268,8 @@ public struct ClipboardMemoryStore: Sendable {
         sourceAppName: String? = nil,
         capturedAt: Date = Date()
     ) -> IngestResult {
-        if !isOptedIn {
-            setOptIn(true, currentChangeCount: (lastObservedChangeCount ?? 0))
+        guard isOptedIn, !isPaused else {
+            return .ignoredCaptureDisabledOrPaused
         }
         let count = (lastObservedChangeCount ?? 0) + 1
         return ingest(

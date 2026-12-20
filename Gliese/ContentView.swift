@@ -3,7 +3,6 @@ import Combine
 import Defaults
 import KeyboardShortcuts
 import SwiftUI
-import SwiftUIIntrospect
 
 @MainActor
 struct ContentView: View {
@@ -24,14 +23,9 @@ struct ContentView: View {
 
     @Namespace var albumArtNamespace
 
-    @Default(.useMusicVisualizer) var useMusicVisualizer
-
     @Default(.showNotHumanFace) var showNotHumanFace
 
     private let animationSpring = Animation.interactiveSpring(response: 0.38, dampingFraction: 0.8, blendDuration: 0)
-
-    private let extendedHoverPadding: CGFloat = 30
-    private let zeroHeightHoverPadding: CGFloat = 10
 
     private var topCornerRadius: CGFloat {
        ((vm.notchState == .open) && Defaults[.cornerRadiusScaling])
@@ -159,11 +153,12 @@ struct ContentView: View {
                         }
                         if newState == .open {
                             if escapeMonitor == nil {
-                                escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                                let targetVM = vm
+                                escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak targetVM] event in
                                     if event.keyCode == 53 {
                                         if SharingStateManager.shared.preventNotchClose { return event }
                                         Task { @MainActor in
-                                            self.vm.close()
+                                            targetVM?.close()
                                         }
                                         return nil
                                     }
@@ -171,6 +166,12 @@ struct ContentView: View {
                                 }
                             }
                         } else if let monitor = escapeMonitor {
+                            NSEvent.removeMonitor(monitor)
+                            escapeMonitor = nil
+                        }
+                    }
+                    .onDisappear {
+                        if let monitor = escapeMonitor {
                             NSEvent.removeMonitor(monitor)
                             escapeMonitor = nil
                         }
@@ -212,6 +213,7 @@ struct ContentView: View {
             anyDropDebounceTask?.cancel()
 
             if isTargeted {
+                guard Defaults[.boringShelf] else { return }
                 if vm.notchState == .closed {
                     coordinator.currentView = .shelf
                     doOpen()
@@ -240,83 +242,66 @@ struct ContentView: View {
     func NotchLayout() -> some View {
         VStack(alignment: .leading) {
             VStack(alignment: .leading) {
-                if coordinator.helloAnimationRunning {
-                    Spacer()
-                    HelloAnimation(onFinish: {
-                        vm.closeHello()
-                    }).frame(
-                        width: getClosedNotchSize().width,
-                        height: 80
-                    )
-                    .padding(.top, 40)
-                    Spacer()
+                if coordinator.sneakPeek.show && Defaults[.inlineHUD] && (coordinator.sneakPeek.type != .music) && vm.notchState == .closed {
+                    InlineHUD(type: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, hoverAnimation: $isHovering, gestureProgress: $gestureProgress)
+                        .transition(.opacity)
+                } else if (!coordinator.expandingView.show || coordinator.expandingView.type == .music) && vm.notchState == .closed && (musicManager.isPlaying || !musicManager.isPlayerIdle) && coordinator.musicLiveActivityEnabled && !vm.hideOnClosed {
+                    MusicLiveActivity()
+                        .frame(alignment: .center)
+                } else if !coordinator.expandingView.show && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace] && !vm.hideOnClosed  {
+                    BoringFaceAnimation()
+                } else if vm.notchState == .open {
+                    BoringHeader()
+                        .frame(height: max(24, vm.effectiveClosedNotchHeight))
+                        .opacity(gestureProgress != 0 ? 1.0 - min(abs(gestureProgress) * 0.1, 0.3) : 1.0)
                 } else {
-                    if coordinator.sneakPeek.show && Defaults[.inlineHUD] && (coordinator.sneakPeek.type != .music) && vm.notchState == .closed {
-                        InlineHUD(type: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, hoverAnimation: $isHovering, gestureProgress: $gestureProgress)
-                            .transition(.opacity)
-                    } else if (!coordinator.expandingView.show || coordinator.expandingView.type == .music) && vm.notchState == .closed && (musicManager.isPlaying || !musicManager.isPlayerIdle) && coordinator.musicLiveActivityEnabled && !vm.hideOnClosed {
-                        MusicLiveActivity()
-                            .frame(alignment: .center)
-                    } else if !coordinator.expandingView.show && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace] && !vm.hideOnClosed  {
-                        BoringFaceAnimation()
-                    } else if vm.notchState == .open {
-                        BoringHeader()
-                            .frame(height: max(24, vm.effectiveClosedNotchHeight))
-                            .opacity(gestureProgress != 0 ? 1.0 - min(abs(gestureProgress) * 0.1, 0.3) : 1.0)
-                    } else {
-                        Rectangle().fill(.clear).frame(width: vm.closedNotchSize.width - 20, height: vm.effectiveClosedNotchHeight)
-                    }
+                    Rectangle().fill(.clear).frame(width: max(0, vm.closedNotchSize.width - 20), height: vm.effectiveClosedNotchHeight)
+                }
 
-                    if coordinator.sneakPeek.show {
-                        if (coordinator.sneakPeek.type != .music) && !Defaults[.inlineHUD] && vm.notchState == .closed {
-                              SystemEventIndicatorModifier(
-                                  eventType: $coordinator.sneakPeek.type,
-                                  value: $coordinator.sneakPeek.value,
-                                  icon: $coordinator.sneakPeek.icon,
-                                  sendEventBack: { newVal in
-                                      switch coordinator.sneakPeek.type {
-                                      case .volume:
-                                          VolumeManager.shared.setAbsolute(Float32(newVal))
-                                      case .brightness:
-                                          BrightnessManager.shared.setAbsolute(value: Float32(newVal))
-                                      default:
-                                          break
-                                      }
-                                  }
-                              )
-                              .padding(.bottom, 10)
-                              .padding(.leading, 4)
-                              .padding(.trailing, 8)
-                          }
-                          else if coordinator.sneakPeek.type == .music {
-                              if vm.notchState == .closed && !vm.hideOnClosed && Defaults[.sneakPeekStyles] == .standard {
-                                  HStack(alignment: .center, spacing: 6) {
-                                      Image(systemName: "music.note")
-                                          .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                      GeometryReader { geo in
-                                          MarqueeText(
-                                              .constant(musicManager.songTitle + " • " + musicManager.artistName),
-                                              font: .system(size: 11, weight: .medium, design: .rounded),
-                                              textColor: Defaults[.playerColorTinting]
-                                                  ? Color(nsColor: musicManager.avgColor).ensureMinimumBrightness(factor: 0.7)
-                                                  : .white.opacity(0.85),
-                                              minDuration: 1,
-                                              frameWidth: geo.size.width
-                                          )
-                                      }
-                                  }
-                                  .foregroundStyle(.white.opacity(0.85))
-                                  .padding(.bottom, 10)
-                              }
-                          }
-                      }
-                  }
-              }
-              .conditionalModifier((coordinator.sneakPeek.show && (coordinator.sneakPeek.type == .music) && vm.notchState == .closed && !vm.hideOnClosed && Defaults[.sneakPeekStyles] == .standard) || (coordinator.sneakPeek.show && (coordinator.sneakPeek.type != .music) && (vm.notchState == .closed))) { view in
-                  view
-                      .fixedSize()
-              }
-              .zIndex(2)
+                if coordinator.sneakPeek.show {
+                    if (coordinator.sneakPeek.type != .music) && !Defaults[.inlineHUD] && vm.notchState == .closed {
+                        SystemEventIndicatorModifier(
+                            eventType: $coordinator.sneakPeek.type,
+                            value: $coordinator.sneakPeek.value,
+                            icon: $coordinator.sneakPeek.icon,
+                            sendEventBack: { newVal in
+                                switch coordinator.sneakPeek.type {
+                                case .volume:
+                                    VolumeManager.shared.setAbsolute(Float32(newVal))
+                                case .brightness:
+                                    BrightnessManager.shared.setAbsolute(value: Float32(newVal))
+                                default:
+                                    break
+                                }
+                            }
+                        )
+                        .padding(.bottom, 10)
+                        .padding(.leading, 4)
+                        .padding(.trailing, 8)
+                    } else if coordinator.sneakPeek.type == .music {
+                        if vm.notchState == .closed && !vm.hideOnClosed && Defaults[.sneakPeekStyles] == .standard {
+                            HStack(alignment: .center, spacing: 6) {
+                                Image(systemName: "music.note")
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                GeometryReader { geo in
+                                    MarqueeText(
+                                        .constant(musicManager.songTitle + " • " + musicManager.artistName),
+                                        font: .system(size: 11, weight: .medium, design: .rounded),
+                                        textColor: Defaults[.playerColorTinting]
+                                            ? Color(nsColor: musicManager.avgColor).ensureMinimumBrightness(factor: 0.7)
+                                            : .white.opacity(0.85),
+                                        minDuration: 1,
+                                        frameWidth: geo.size.width
+                                    )
+                                }
+                            }
+                            .foregroundStyle(.white.opacity(0.85))
+                            .padding(.bottom, 10)
+                        }
+                    }
+                }
+            }
+            .zIndex(2)
             if vm.notchState == .open {
                 VStack {
                     switch coordinator.currentView {
@@ -440,23 +425,18 @@ struct ContentView: View {
                 .animation(.spring(response: 0.38, dampingFraction: 0.82), value: isSneakPeekActive)
 
             HStack {
-                if useMusicVisualizer {
-                    Rectangle()
-                        .fill(
-                            Defaults[.coloredSpectrogram]
-                                ? Color(nsColor: musicManager.avgColor).gradient
-                                : Color.gray.gradient
-                        )
-                        .frame(width: 50, alignment: .center)
-                        .matchedGeometryEffect(id: "spectrum", in: albumArtNamespace)
-                        .mask {
-                            AudioSpectrumView(isPlaying: $musicManager.isPlaying)
-                                .frame(width: 16, height: 12)
-                        }
-                } else {
-                    LottieAnimationContainer()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+                Rectangle()
+                    .fill(
+                        Defaults[.coloredSpectrogram]
+                            ? Color(nsColor: musicManager.avgColor).gradient
+                            : Color.gray.gradient
+                    )
+                    .frame(width: 50, alignment: .center)
+                    .matchedGeometryEffect(id: "spectrum", in: albumArtNamespace)
+                    .mask {
+                        AudioSpectrumView(isPlaying: $musicManager.isPlaying)
+                            .frame(width: 16, height: 12)
+                    }
             }
             .frame(
                 width: max(
@@ -500,7 +480,6 @@ struct ContentView: View {
     }
 
     private func handleHover(_ hovering: Bool) {
-        if coordinator.firstLaunch { return }
         hoverTask?.cancel()
         
         if hovering {
@@ -570,16 +549,17 @@ struct ContentView: View {
     }
 
     private func handleUpGesture(translation: CGFloat, phase: NSEvent.Phase) {
-        guard vm.notchState == .open && !vm.isHoveringCalendar else { return }
-
-        withAnimation(animationSpring) {
-            gestureProgress = (translation / Defaults[.gestureSensitivity]) * -20
-        }
+        guard vm.notchState == .open, coordinator.currentView == .home else { return }
 
         if phase == .ended {
             withAnimation(animationSpring) {
                 gestureProgress = .zero
             }
+            return
+        }
+
+        withAnimation(animationSpring) {
+            gestureProgress = (translation / Defaults[.gestureSensitivity]) * -20
         }
 
         if translation > Defaults[.gestureSensitivity] {
@@ -596,26 +576,6 @@ struct ContentView: View {
             }
         }
     }
-}
-
-struct FullScreenDropDelegate: DropDelegate {
-    @Binding var isTargeted: Bool
-    let onDrop: () -> Void
-
-    func dropEntered(info _: DropInfo) {
-        isTargeted = true
-    }
-
-    func dropExited(info _: DropInfo) {
-        isTargeted = false
-    }
-
-    func performDrop(info _: DropInfo) -> Bool {
-        isTargeted = false
-        onDrop()
-        return true
-    }
-
 }
 
 struct GeneralDropTargetDelegate: DropDelegate {

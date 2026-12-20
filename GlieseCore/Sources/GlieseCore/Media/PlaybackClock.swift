@@ -41,12 +41,21 @@ public final class PlaybackClock {
         if let d = snapshot.durationSeconds, !d.isFinite || d < 0 { return false }
         guard snapshot.rate.isFinite, snapshot.rate >= 0 else { return false }
 
+        if !_anchored && snapshot.positionSeconds == nil {
+            _playing = snapshot.playing
+            rate = snapshot.rate
+            duration = snapshot.durationSeconds
+            generation += 1
+            return true
+        }
+
+        let sampleTime = now()
+        let carried = clamped(currentInterpolatedPosition(at: sampleTime))
         _playing = snapshot.playing
         rate = snapshot.rate
         duration = snapshot.durationSeconds
-        let carried = currentInterpolatedPosition()
-        anchorTime = now()
-        anchorPosition = snapshot.positionSeconds ?? carried
+        anchorTime = sampleTime
+        anchorPosition = clamped(snapshot.positionSeconds ?? carried)
         _anchored = true
         generation += 1
         return true
@@ -55,23 +64,24 @@ public final class PlaybackClock {
     /// Stops interpolation at the current position; used when playback controls pause or track ends.
     public func pause() {
         guard _anchored else { return }
-        anchorPosition = currentInterpolatedPosition()
-        anchorTime = now()
+        let sampleTime = now()
+        anchorPosition = clamped(currentInterpolatedPosition(at: sampleTime))
+        anchorTime = sampleTime
         _playing = false
     }
 
     public func position() -> Double? {
         guard _anchored else { return nil }
-        return clamped(currentInterpolatedPosition())
+        return clamped(currentInterpolatedPosition(at: now()))
     }
 
     public func durationSeconds() -> Double? { duration }
 
     public func isPlaying() -> Bool { _playing }
 
-    private func currentInterpolatedPosition() -> Double {
+    private func currentInterpolatedPosition(at sampleTime: Double) -> Double {
         guard _playing else { return anchorPosition }
-        return anchorPosition + rate * (now() - anchorTime)
+        return anchorPosition + rate * (sampleTime - anchorTime)
     }
 
     private func clamped(_ value: Double) -> Double {

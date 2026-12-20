@@ -8,33 +8,11 @@ import Foundation
 import GlieseCore
 import SwiftUI
 
-final class AtomicFloatBox: @unchecked Sendable {
-    private var lock = os_unfair_lock_s()
-    private var value: Float
-
-    init(_ initial: Float) {
-        self.value = initial
-    }
-
-    func load() -> Float {
-        os_unfair_lock_lock(&lock)
-        let v = value
-        os_unfair_lock_unlock(&lock)
-        return v
-    }
-
-    func store(_ newValue: Float) {
-        os_unfair_lock_lock(&lock)
-        value = newValue
-        os_unfair_lock_unlock(&lock)
-    }
-}
-
 final class GlieseAppTapEngine {
     let bundleIdentifier: String
     let targetDeviceUID: String
     let processObjectIDs: [AudioObjectID]
-    let gainBox: AtomicFloatBox
+    let gainBox: AtomicFloat32
 
     private var tapID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
@@ -50,7 +28,7 @@ final class GlieseAppTapEngine {
         self.bundleIdentifier = bundleIdentifier
         self.targetDeviceUID = targetDeviceUID
         self.processObjectIDs = processObjectIDs
-        self.gainBox = AtomicFloatBox(initialGain)
+        self.gainBox = AtomicFloat32(initialGain)
     }
 
     deinit {
@@ -110,23 +88,65 @@ final class GlieseAppTapEngine {
             let g = box.load()
             let inBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inInputData))
             let outBuffers = UnsafeMutableAudioBufferListPointer(outOutputData)
-            let count = min(inBuffers.count, outBuffers.count)
 
+            for outIdx in 0..<outBuffers.count {
+                if let outRaw = outBuffers[outIdx].mData, outBuffers[outIdx].mDataByteSize > 0 {
+                    memset(outRaw, 0, Int(outBuffers[outIdx].mDataByteSize))
+                }
+            }
+            guard g > 0.00001 else { return }
+
+            let floatSize = MemoryLayout<Float>.size
+
+            if inBuffers.count == 1,
+               outBuffers.count >= 2,
+               inBuffers[0].mNumberChannels == 2,
+               outBuffers[0].mNumberChannels == 1,
+               outBuffers[1].mNumberChannels == 1,
+               let inPtr = inBuffers[0].mData?.assumingMemoryBound(to: Float.self),
+               let outL = outBuffers[0].mData?.assumingMemoryBound(to: Float.self),
+               let outR = outBuffers[1].mData?.assumingMemoryBound(to: Float.self) {
+                let inFrames = Int(inBuffers[0].mDataByteSize) / (2 * floatSize)
+                let outFramesL = Int(outBuffers[0].mDataByteSize) / floatSize
+                let outFramesR = Int(outBuffers[1].mDataByteSize) / floatSize
+                let frames = min(inFrames, min(outFramesL, outFramesR))
+                for f in 0..<frames {
+                    outL[f] = inPtr[f * 2] * g
+                    outR[f] = inPtr[f * 2 + 1] * g
+                }
+                return
+            }
+
+            if inBuffers.count == 1,
+               outBuffers.count == 1,
+               inBuffers[0].mNumberChannels == 2,
+               outBuffers[0].mNumberChannels > 2,
+               let inPtr = inBuffers[0].mData?.assumingMemoryBound(to: Float.self),
+               let outPtr = outBuffers[0].mData?.assumingMemoryBound(to: Float.self) {
+                let outCh = Int(outBuffers[0].mNumberChannels)
+                let inFrames = Int(inBuffers[0].mDataByteSize) / (2 * floatSize)
+                let outFrames = Int(outBuffers[0].mDataByteSize) / (outCh * floatSize)
+                let frames = min(inFrames, outFrames)
+                for f in 0..<frames {
+                    outPtr[f * outCh] = inPtr[f * 2] * g
+                    outPtr[f * outCh + 1] = inPtr[f * 2 + 1] * g
+                }
+                return
+            }
+
+            let count = min(inBuffers.count, outBuffers.count)
             for idx in 0..<count {
-                guard let inPtr = inBuffers[idx].mData?.assumingMemoryBound(to: Float.self),
+                guard inBuffers[idx].mNumberChannels == outBuffers[idx].mNumberChannels,
+                      let inPtr = inBuffers[idx].mData?.assumingMemoryBound(to: Float.self),
                       let outPtr = outBuffers[idx].mData?.assumingMemoryBound(to: Float.self) else {
                     continue
                 }
                 let sampleCount = min(
-                    Int(inBuffers[idx].mDataByteSize) / MemoryLayout<Float>.size,
-                    Int(outBuffers[idx].mDataByteSize) / MemoryLayout<Float>.size
+                    Int(inBuffers[idx].mDataByteSize) / floatSize,
+                    Int(outBuffers[idx].mDataByteSize) / floatSize
                 )
-                if g <= 0.00001 {
-                    memset(outPtr, 0, sampleCount * MemoryLayout<Float>.size)
-                } else {
-                    for s in 0..<sampleCount {
-                        outPtr[s] = inPtr[s] * g
-                    }
+                for s in 0..<sampleCount {
+                    outPtr[s] = inPtr[s] * g
                 }
             }
         }
@@ -219,10 +239,13 @@ final class GlieseAudioMixerManager: ObservableObject {
     private var activeEngines: [String: GlieseAppTapEngine] = [:]
     private var tokenFence = AudioMixerPolicy.EngineTokenFence()
     private var refreshTimer: Timer?
+    private let audioEngineQueue = DispatchQueue(label: "com.rymaxw.gliese.audiomixer.engine", qos: .userInitiated)
+    private var hardwareListenerBlocks: [(AudioObjectPropertySelector, AudioObjectPropertyListenerBlock)] = []
 
     private init() {}
 
     func startMonitoring() {
+        registerHardwareListenersIfNeeded()
         refreshInventory()
         guard refreshTimer == nil else { return }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
@@ -235,14 +258,56 @@ final class GlieseAudioMixerManager: ObservableObject {
     func stopMonitoring() {
         refreshTimer?.invalidate()
         refreshTimer = nil
+        if activeEngines.isEmpty {
+            removeHardwareListeners()
+        }
     }
 
     func stopAllEngines() {
-        stopMonitoring()
-        for (_, engine) in activeEngines {
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+        removeHardwareListeners()
+        for (bundleID, engine) in activeEngines {
+            _ = tokenFence.issueToken(for: bundleID)
             engine.stop()
         }
         activeEngines.removeAll()
+    }
+
+    private func registerHardwareListenersIfNeeded() {
+        guard hardwareListenerBlocks.isEmpty else { return }
+        let selectors: [AudioObjectPropertySelector] = [
+            kAudioHardwarePropertyDefaultOutputDevice,
+            kAudioHardwarePropertyDevices,
+            kAudioHardwarePropertyProcessObjectList,
+        ]
+        for selector in selectors {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: selector,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                Task { @MainActor in
+                    self?.refreshInventory()
+                }
+            }
+            if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, nil, block) == noErr {
+                hardwareListenerBlocks.append((selector, block))
+            }
+        }
+    }
+
+    private func removeHardwareListeners() {
+        for (selector, block) in hardwareListenerBlocks {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: selector,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, nil, block)
+        }
+        hardwareListenerBlocks.removeAll()
     }
 
     func setVolume(for bundleID: String, volume: Double) {
@@ -287,6 +352,9 @@ final class GlieseAudioMixerManager: ObservableObject {
         if let defDev = devices.first(where: { $0.isSystemDefault }) ?? devices.first {
             systemDefaultDeviceUID = defDev.id
             systemDefaultDeviceName = defDev.name
+        } else {
+            systemDefaultDeviceUID = ""
+            systemDefaultDeviceName = "No Output Device"
         }
 
         let availableUIDs = Set(devices.map(\.id))
@@ -336,8 +404,14 @@ final class GlieseAudioMixerManager: ObservableObject {
 
         let activeBundles = Set(nextItems.map(\.id))
         for (bundleID, engine) in activeEngines where !activeBundles.contains(bundleID) {
-            engine.stop()
+            _ = tokenFence.issueToken(for: bundleID)
             activeEngines.removeValue(forKey: bundleID)
+            audioEngineQueue.async {
+                engine.stop()
+            }
+        }
+        if activeEngines.isEmpty && refreshTimer == nil {
+            removeHardwareListeners()
         }
 
         appItems = nextItems
@@ -380,11 +454,15 @@ final class GlieseAudioMixerManager: ObservableObject {
         needsEngine: Bool
     ) {
         let token = tokenFence.issueToken(for: bundleID)
-        guard tokenFence.isCurrent(token: token, for: bundleID) else { return }
 
         if !needsEngine {
             if let existing = activeEngines.removeValue(forKey: bundleID) {
-                existing.stop()
+                audioEngineQueue.async {
+                    existing.stop()
+                }
+            }
+            if activeEngines.isEmpty && refreshTimer == nil {
+                removeHardwareListeners()
             }
             return
         }
@@ -392,27 +470,52 @@ final class GlieseAudioMixerManager: ObservableObject {
         let targetUID = resolution.effectiveDeviceUID ?? systemDefaultDeviceUID
         guard !targetUID.isEmpty else { return }
         let gain = AudioMixerPolicy.gainScalar(for: setting)
+        let incomingSet = Set(processObjectIDs)
 
         if let existing = activeEngines[bundleID],
            existing.isRunning,
            existing.targetDeviceUID == targetUID,
-           existing.processObjectIDs == processObjectIDs {
+           Set(existing.processObjectIDs) == incomingSet {
             existing.gainBox.store(gain)
             return
         }
 
-        if let existing = activeEngines.removeValue(forKey: bundleID) {
-            existing.stop()
-        }
-
+        let previousEngine = activeEngines.removeValue(forKey: bundleID)
+        let sortedIDs = processObjectIDs.sorted()
         let newEngine = GlieseAppTapEngine(
             bundleIdentifier: bundleID,
             targetDeviceUID: targetUID,
-            processObjectIDs: processObjectIDs,
+            processObjectIDs: sortedIDs,
             initialGain: gain
         )
-        if newEngine.start() {
-            activeEngines[bundleID] = newEngine
+
+        registerHardwareListenersIfNeeded()
+        audioEngineQueue.async { [weak self] in
+            previousEngine?.stop()
+            let started = newEngine.start()
+            Task { @MainActor [weak self] in
+                guard let self else {
+                    if started { newEngine.stop() }
+                    return
+                }
+                guard self.tokenFence.isCurrent(token: token, for: bundleID) else {
+                    if started {
+                        self.audioEngineQueue.async {
+                            newEngine.stop()
+                        }
+                    }
+                    return
+                }
+                if started {
+                    self.activeEngines[bundleID] = newEngine
+                }
+                if let idx = self.appItems.firstIndex(where: { $0.id == bundleID }) {
+                    self.appItems[idx].hasActiveTapEngine = self.activeEngines[bundleID]?.isRunning == true
+                }
+                if self.activeEngines.isEmpty && self.refreshTimer == nil {
+                    self.removeHardwareListeners()
+                }
+            }
         }
     }
 
@@ -459,6 +562,7 @@ final class GlieseAudioMixerManager: ObservableObject {
                 ?? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
                 ?? ""
             let isRunningOut = (readScalar(objID, selector: kAudioProcessPropertyIsRunningOutput) as UInt32? ?? 0) != 0
+            let isRunningIn = (readScalar(objID, selector: kAudioProcessPropertyIsRunningInput) as UInt32? ?? 0) != 0
 
             let resolvedBundleID: String
             let resolvedApp: NSRunningApplication?
@@ -486,6 +590,10 @@ final class GlieseAudioMixerManager: ObservableObject {
                 bundleIdentifier: resolvedBundleID,
                 activationPolicy: resolvedPolicy,
                 bundlePath: resolvedBundlePath
+            ),
+            !AudioMixerPolicy.shouldExcludeProcess(
+                bundleIdentifier: resolvedBundleID,
+                isCapturingMicrophoneInput: isRunningIn
             ) else {
                 continue
             }

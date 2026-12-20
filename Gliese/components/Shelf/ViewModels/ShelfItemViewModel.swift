@@ -14,7 +14,6 @@ final class ShelfItemViewModel: ObservableObject {
     @Published var draftTitle: String = ""
     private var sharingLifecycle: SharingLifecycleDelegate?
     private var quickShareLifecycle: SharingLifecycleDelegate?
-    private var sharingAccessingURLs: [URL] = []
     private static var copiedURLs: [URL] = []
 
     private let selection = ShelfSelectionModel.shared
@@ -23,6 +22,20 @@ final class ShelfItemViewModel: ObservableObject {
         self.item = item
         self.draftTitle = item.displayName
         Task { await loadThumbnail() }
+    }
+
+    func updateItem(_ newItem: ShelfItem) {
+        self.item = newItem
+        if !isRenaming {
+            self.draftTitle = newItem.displayName
+        }
+    }
+
+    static func releaseCopiedURLs() {
+        for url in copiedURLs {
+            url.stopAccessingSecurityScopedResource()
+        }
+        copiedURLs.removeAll()
     }
 
     var isSelected: Bool { selection.isSelected(item.id) }
@@ -134,31 +147,22 @@ final class ShelfItemViewModel: ObservableObject {
                 }
             }
             
-            guard !itemsToShare.isEmpty else { return }
-             
-            stopSharingAccessingURLs()
-            sharingAccessingURLs = fileURLs.filter { $0.startAccessingSecurityScopedResource() }
-            
+            guard !itemsToShare.isEmpty, let view else { return }
+
+            let accessingURLs = fileURLs.filter { $0.startAccessingSecurityScopedResource() }
             let lifecycle = SharingStateManager.shared.makeDelegate { [weak self] in
+                for url in accessingURLs {
+                    url.stopAccessingSecurityScopedResource()
+                }
                 self?.sharingLifecycle = nil
-                self?.stopSharingAccessingURLs()
             }
             self.sharingLifecycle = lifecycle
             
             let picker = NSSharingServicePicker(items: itemsToShare)
             picker.delegate = lifecycle
             lifecycle.markPickerBegan()
-            if let view {
-                picker.show(relativeTo: .zero, of: view, preferredEdge: .minY)
-            }
+            picker.show(relativeTo: .zero, of: view, preferredEdge: .minY)
         }
-    }
-    
-    private func stopSharingAccessingURLs() {
-        for url in sharingAccessingURLs {
-            url.stopAccessingSecurityScopedResource()
-        }
-        sharingAccessingURLs.removeAll()
     }
 
     var onQuickLookRequest: (([URL]) -> Void)?
@@ -369,7 +373,7 @@ final class ShelfItemViewModel: ObservableObject {
     private final class MenuActionTarget: NSObject {
         let item: ShelfItem
         weak var view: NSView?
-        unowned let viewModel: ShelfItemViewModel
+        weak var viewModel: ShelfItemViewModel?
 
         private static var sliderHandlerAssoc = AssociatedObject<AnyObject>()
 
@@ -434,7 +438,7 @@ final class ShelfItemViewModel: ObservableObject {
                     return nil
                 }
                 if !urls.isEmpty {
-                    viewModel.onQuickLookRequest?(urls)
+                    viewModel?.onQuickLookRequest?(urls)
                 }
 
             case "Open":
@@ -442,7 +446,7 @@ final class ShelfItemViewModel: ObservableObject {
                 for it in selected { ShelfActionService.open(it) }
 
             case "Share…":
-                viewModel.shareItem(from: view)
+                viewModel?.shareItem(from: view)
 
             case "Rename":
                 let selected = ShelfSelectionModel.shared.selectedItems(in: ShelfStateViewModel.shared.items)
@@ -474,25 +478,19 @@ final class ShelfItemViewModel: ObservableObject {
 
             case "Copy":
                 let selected = ShelfSelectionModel.shared.selectedItems(in: ShelfStateViewModel.shared.items)
-                let pb = NSPasteboard.general
-                
-                for url in ShelfItemViewModel.copiedURLs {
-                    url.stopAccessingSecurityScopedResource()
-                }
-                ShelfItemViewModel.copiedURLs.removeAll()
-                
-                pb.clearContents()
-                Task {
-                    let fileURLs = await selected.asyncCompactMap { item -> URL? in
+                Task { @MainActor in
+                    let fileURLs = selected.compactMap { item -> URL? in
                         if case .file = item.kind {
                             return ShelfStateViewModel.shared.resolveAndUpdateBookmark(for: item)
                         }
                         return nil
                     }
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    ShelfItemViewModel.releaseCopiedURLs()
                     if !fileURLs.isEmpty {
                         ShelfItemViewModel.copiedURLs = fileURLs.filter { $0.startAccessingSecurityScopedResource() }
-                        NSLog("🔐 Started security-scoped access for \(ShelfItemViewModel.copiedURLs.count) copied files")
-                        
+                        NSLog("🔐 Started security-scoped access for %ld copied files", ShelfItemViewModel.copiedURLs.count)
                         pb.writeObjects(fileURLs as [NSURL])
                     } else {
                         let strings = selected.map { $0.displayName }
@@ -720,7 +718,7 @@ final class ShelfItemViewModel: ObservableObject {
                         if response == .OK, let newURL = savePanel.url {
                             Task {
                                 do {
-                                    NSLog("🔐 Rename: moving from \(fileURL.path) to \(newURL.path) (securityScope=\(didStart))")
+                                    NSLog("%@", "🔐 Rename: moving from \(fileURL.path) to \(newURL.path) (securityScope=\(didStart))")
 
                                     try FileManager.default.moveItem(at: fileURL, to: newURL)
 
@@ -760,6 +758,8 @@ final class ShelfItemViewModel: ObservableObject {
                                 isTemporary: true
                             )
                             ShelfStateViewModel.shared.add([newItem])
+                        } else {
+                            TemporaryFileStorageService.shared.removeTemporaryFileIfNeeded(at: resultURL)
                         }
                     }
                 } catch {
@@ -789,6 +789,8 @@ final class ShelfItemViewModel: ObservableObject {
                                 isTemporary: true
                             )
                             ShelfStateViewModel.shared.add([newItem])
+                        } else {
+                            TemporaryFileStorageService.shared.removeTemporaryFileIfNeeded(at: resultURL)
                         }
                     }
                 } catch {
@@ -983,6 +985,8 @@ final class ShelfItemViewModel: ObservableObject {
                                     isTemporary: true
                                 )
                                 ShelfStateViewModel.shared.add([newItem])
+                            } else {
+                                TemporaryFileStorageService.shared.removeTemporaryFileIfNeeded(at: resultURL)
                             }
                         }
                     } catch {

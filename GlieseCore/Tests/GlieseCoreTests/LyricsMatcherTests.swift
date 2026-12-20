@@ -349,4 +349,21 @@ struct LyricsMatcherTests {
         #expect(!LyricsMatcher.shouldWriteNegativeCache(for: .rateLimited(retryAfterSeconds: 30)))
         #expect(!LyricsMatcher.shouldWriteNegativeCache(for: .serverError(statusCode: 503)))
     }
+
+    @Test("Clamps extreme duration in cacheKey, avoids single-char dash stripping, empty title collision, and matches instrumental flag")
+    func matcherEdgeCases() {
+        let hugeDurQuery = LyricsQueryTrack(title: "Test", artist: "Artist", durationSeconds: .greatestFiniteMagnitude)
+        #expect(LyricsMatcher.cacheKey(for: hugeDurQuery).contains("|d:604800|"))
+
+        let shortPrefixQuery = LyricsQueryTrack(title: "A - Song", artist: "Taylor Swift", durationSeconds: 200)
+        #expect(LyricsMatcher.sanitizeQuery(shortPrefixQuery).cleanTitle == "A - Song")
+
+        let emojiQuery = LyricsQueryTrack(title: "✨🎵", artist: "Artist", durationSeconds: 180)
+        let emojiCandidate = LRCLIBCandidate(id: 900, trackName: "🔥🔥", artistName: "Artist", durationSeconds: 180, plainLyrics: "hi")
+        #expect(LyricsMatcher.evaluateCandidates(query: emojiQuery, candidates: [emojiCandidate]) == .notFound)
+
+        let instQuery = LyricsQueryTrack(title: "Track (Instrumental)", artist: "Artist", durationSeconds: 180)
+        let instCand = LRCLIBCandidate(id: 901, trackName: "Track", artistName: "Artist", durationSeconds: 180, instrumental: true)
+        #expect(LyricsMatcher.evaluateCandidates(query: instQuery, candidates: [instCand]) == .matchedInstrumental(instCand))
+    }
 }

@@ -129,4 +129,25 @@ struct ClipboardMemoryStoreTests {
         #expect(store.entries.isEmpty)
         #expect(store.totalBytes == 0)
     }
+
+    @Test("Trimmed link accounting matches totalBytes, guards pixel overflow, and capture respects opt-in")
+    func trimmedLinkAndOverflowAndOptIn() {
+        var store = ClipboardMemoryStore(maxEntries: 5, maxTotalBytes: 1024)
+        #expect(store.capture(payload: .text("nope"), pasteboardTypes: ["public.utf8-plain-text"]) == .ignoredCaptureDisabledOrPaused)
+
+        store.setOptIn(true, currentChangeCount: 0)
+        let untrimmed = "  https://example.com/path  \n"
+        guard case .stored(let id) = store.ingest(changeCount: 1, pasteboardTypes: ["public.utf8-plain-text"], payload: .text(untrimmed)) else {
+            Issue.record("Expected stored")
+            return
+        }
+        #expect(store.totalBytes == "https://example.com/path".utf8.count)
+        let dup = store.ingest(changeCount: 2, pasteboardTypes: ["public.utf8-plain-text"], payload: .text("https://example.com/path"))
+        #expect(dup == .ignoredDuplicateConsecutiveOrSelfCopy)
+        store.remove(id: id)
+        #expect(store.totalBytes == 0)
+
+        let overflow = store.ingest(changeCount: 3, pasteboardTypes: ["public.png"], payload: .image(data: Data([1, 2, 3]), width: Int.max, height: 2, uti: "public.png"))
+        #expect(overflow == .ignoredImageDimensionsExceedLimit)
+    }
 }

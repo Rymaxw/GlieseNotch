@@ -2,16 +2,13 @@ import Combine
 import Defaults
 import SwiftUI
 
-typealias GlieseViewModel = BoringViewModel
-
 class BoringViewModel: NSObject, ObservableObject {
-    @ObservedObject var coordinator = BoringViewCoordinator.shared
-    @ObservedObject var detector = FullscreenMediaDetector.shared
+    let coordinator = BoringViewCoordinator.shared
+    let detector = FullscreenMediaDetector.shared
 
     let animationLibrary: BoringAnimations = .init()
     let animation: Animation?
 
-    @Published var contentType: ContentType = .normal
     @Published private(set) var notchState: NotchState = .closed
 
     @Published var dragDetectorTargeting: Bool = false
@@ -21,15 +18,12 @@ class BoringViewModel: NSObject, ObservableObject {
     @Published var anyDropZoneTargeting: Bool = false
     var cancellables: Set<AnyCancellable> = []
     
-    @Published var hideOnClosed: Bool = true
-
-    @Published var edgeAutoOpenActive: Bool = false
-    @Published var isHoveringCalendar: Bool = false
+    @Published var hideOnClosed: Bool = false
 
     @Published var screenUUID: String?
 
-    @Published var notchSize: CGSize = getClosedNotchSize()
-    @Published var closedNotchSize: CGSize = getClosedNotchSize()
+    @Published var notchSize: CGSize = .zero
+    @Published var closedNotchSize: CGSize = .zero
     
     let mirrorOwnerID = UUID()
     
@@ -43,6 +37,7 @@ class BoringViewModel: NSObject, ObservableObject {
         cancellables.removeAll()
     }
 
+    @MainActor
     init(screenUUID: String? = nil) {
         animation = animationLibrary.animation
 
@@ -56,12 +51,15 @@ class BoringViewModel: NSObject, ObservableObject {
             .map { shelf, drag, general in
                 shelf || drag || general
             }
-            .assign(to: \.anyDropZoneTargeting, on: self)
+            .sink { [weak self] value in
+                self?.anyDropZoneTargeting = value
+            }
             .store(in: &cancellables)
         
         setupDetectorObserver()
     }
     
+    @MainActor
     private func setupDetectorObserver() {
         let enabledPublisher = Defaults
             .publisher(.hideNotchOption)
@@ -91,12 +89,14 @@ class BoringViewModel: NSObject, ObservableObject {
             .store(in: &cancellables)
     }
 
+    @MainActor
     var effectiveClosedNotchHeight: CGFloat {
         let currentScreen = screenUUID.flatMap { NSScreen.screen(withUUID: $0) }
         let noNotchAndFullscreen = hideOnClosed && (currentScreen?.safeAreaInsets.top ?? 0 <= 0 || currentScreen == nil)
         return noNotchAndFullscreen ? 0 : closedNotchSize.height
     }
 
+    @MainActor
     var chinHeight: CGFloat {
         if !Defaults[.hideTitleBar] {
             return 0
@@ -159,19 +159,7 @@ class BoringViewModel: NSObject, ObservableObject {
         }
     }
     
-    func isMouseHovering(position: NSPoint = NSEvent.mouseLocation) -> Bool {
-        let screenFrame = getScreenFrame(screenUUID)
-        if let frame = screenFrame {
-            
-            let baseY = frame.maxY - notchSize.height
-            let baseX = frame.midX - notchSize.width / 2
-            
-            return position.y >= baseY && position.x >= baseX && position.x <= baseX + notchSize.width
-        }
-        
-        return false
-    }
-
+    @MainActor
     func open() {
         self.notchSize = openNotchSize
         self.notchState = .open
@@ -179,6 +167,7 @@ class BoringViewModel: NSObject, ObservableObject {
         MusicManager.shared.forceUpdate()
     }
 
+    @MainActor
     func close() {
         if SharingStateManager.shared.preventNotchClose {
             return
@@ -187,22 +176,12 @@ class BoringViewModel: NSObject, ObservableObject {
         self.notchSize = getClosedNotchSize(screenUUID: self.screenUUID)
         self.closedNotchSize = self.notchSize
         self.notchState = .closed
-        self.coordinator.sneakPeek.show = false
-        self.edgeAutoOpenActive = false
+        self.coordinator.hideSneakPeek()
 
-    if !ShelfStateViewModel.shared.isEmpty && Defaults[.openShelfByDefault] {
+        if Defaults[.boringShelf] && !ShelfStateViewModel.shared.isEmpty && Defaults[.openShelfByDefault] {
             coordinator.currentView = .shelf
         } else if !coordinator.openLastTabByDefault {
             coordinator.currentView = .home
-        }
-    }
-
-    func closeHello() {
-        Task { @MainActor in
-            withAnimation(animationLibrary.animation) {
-                coordinator.helloAnimationRunning = false
-                close()
-            }
         }
     }
 }

@@ -69,6 +69,7 @@ final class SharingLifecycleDelegate: NSObject, NSSharingServiceDelegate, NSShar
 
 	private var pickerActive = false
 	private var serviceInProgress = false
+	private var hasBegun = false
 	private var finished = false
 	private var timeoutTask: Task<Void, Never>?
 
@@ -83,23 +84,30 @@ final class SharingLifecycleDelegate: NSObject, NSSharingServiceDelegate, NSShar
 		timeoutTask?.cancel()
 	}
 
-	func markPickerBegan() {
-		guard !pickerActive else { return }
-		pickerActive = true
+	private func beginIfNeeded() {
+		guard !hasBegun, !finished else { return }
+		hasBegun = true
 		onBegin()
 	}
 
+	func markPickerBegan() {
+		guard !pickerActive, !finished else { return }
+		pickerActive = true
+		beginIfNeeded()
+		startTimeoutFallback(seconds: 60)
+	}
+
 	func markServiceBegan() {
-		guard !serviceInProgress else { return }
+		guard !serviceInProgress, !finished else { return }
 		serviceInProgress = true
-		onBegin()
-		startTimeoutFallback()
+		beginIfNeeded()
+		startTimeoutFallback(seconds: 60)
 	}
 	
-	private func startTimeoutFallback() {
+	private func startTimeoutFallback(seconds: Int = 60) {
 		timeoutTask?.cancel()
 		timeoutTask = Task { @MainActor [weak self] in
-			try? await Task.sleep(for: .seconds(2))
+			try? await Task.sleep(for: .seconds(seconds))
 			guard let self = self, !Task.isCancelled else { return }
 			if !self.finished {
 				self.finishIfNeeded()
@@ -111,28 +119,33 @@ final class SharingLifecycleDelegate: NSObject, NSSharingServiceDelegate, NSShar
 		guard !finished else { return }
 		finished = true
 		timeoutTask?.cancel()
-		onFinish()
+		timeoutTask = nil
+		if hasBegun {
+			hasBegun = false
+			onFinish()
+		}
 		onEnd()
 	}
 
 	func sharingServicePicker(_ sharingServicePicker: NSSharingServicePicker, didChoose service: NSSharingService?) {
-		if service == nil {
-			if pickerActive && !serviceInProgress {
+		guard let service else {
+			if !serviceInProgress {
 				finishIfNeeded()
 			}
 			return
 		}
 
-		service?.delegate = self
+		service.delegate = self
 		serviceInProgress = true
-		startTimeoutFallback()
+		beginIfNeeded()
+		startTimeoutFallback(seconds: 60)
 	}
 
 	func sharingService(_ sharingService: NSSharingService, willShareItems items: [Any]) {
-		if !pickerActive && !serviceInProgress {
-			onBegin()
-		}
+		timeoutTask?.cancel()
+		timeoutTask = nil
 		serviceInProgress = true
+		beginIfNeeded()
 	}
 
 	func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {

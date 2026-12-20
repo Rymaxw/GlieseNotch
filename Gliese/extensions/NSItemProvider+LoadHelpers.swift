@@ -17,7 +17,7 @@ extension NSItemProvider {
     }
     
     func loadData() async -> Data? {
-        NSLog(String(describing: self.registeredTypeIdentifiers))
+        NSLog("%@", String(describing: self.registeredTypeIdentifiers))
         guard hasItemConformingToTypeIdentifier(UTType.data.identifier) else { return nil }
         return await withCheckedContinuation { (cont: CheckedContinuation<Data?, Never>) in
             loadItem(forTypeIdentifier: UTType.data.identifier, options: nil) { item, error in
@@ -26,32 +26,33 @@ extension NSItemProvider {
                     cont.resume(returning: nil)
                     return
                 }
-                if let url = item as? URL, let data = try? Data(contentsOf: url) {
-                    if !url.absoluteString.contains("com.apple.SwiftUI.filePromises") {
+                if let url = item as? URL {
+                    let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory()).standardizedFileURL.resolvingSymlinksInPath()
+                    let resolvedURL = url.standardizedFileURL.resolvingSymlinksInPath()
+                    let tempPrefix = tempRoot.path.hasSuffix("/") ? tempRoot.path : tempRoot.path + "/"
+                    let isFilePromise = resolvedURL.path.hasPrefix(tempPrefix)
+                        && resolvedURL.pathComponents.contains("com.apple.SwiftUI.filePromises")
+                    guard isFilePromise, let data = try? Data(contentsOf: resolvedURL) else {
                         cont.resume(returning: nil)
                         return
                     }
-                    self.suggestedName = self.suggestedName ?? url.lastPathComponent
-                    
+                    self.suggestedName = self.suggestedName ?? resolvedURL.lastPathComponent
+
                     let fileManager = FileManager.default
-                    let folderURL = url.deletingLastPathComponent()
+                    let folderURL = resolvedURL.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
 
                     do {
-                        try fileManager.removeItem(at: url)
-                        print("Deleted file: \(url.path)")
-
-                        let contents = try fileManager.contentsOfDirectory(atPath: folderURL.path)
-                        if contents.isEmpty {
-                            try fileManager.removeItem(at: folderURL)
-                            print("Folder was empty, deleted folder: \(folderURL.path)")
-                        } else {
-                            print("Folder not deleted — it still contains \(contents.count) item(s).")
+                        try fileManager.removeItem(at: resolvedURL)
+                        if folderURL.path.hasPrefix(tempPrefix) {
+                            let contents = try fileManager.contentsOfDirectory(atPath: folderURL.path)
+                            if contents.isEmpty {
+                                try fileManager.removeItem(at: folderURL)
+                            }
                         }
-
                     } catch {
                         print("Error: \(error.localizedDescription)")
                     }
-                    
+
                     cont.resume(returning: data)
                 } else if let data = item as? Data {
                     cont.resume(returning: data)

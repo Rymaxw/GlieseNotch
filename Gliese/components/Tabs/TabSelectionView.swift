@@ -1,3 +1,4 @@
+import Defaults
 import SwiftUI
 
 struct TabModel: Identifiable {
@@ -18,10 +19,16 @@ let tabs = [
 
 struct TabSelectionView: View {
     @ObservedObject var coordinator = BoringViewCoordinator.shared
+    @Default(.boringShelf) private var shelfEnabled
     @Namespace var animation
+
+    private var visibleTabs: [TabModel] {
+        tabs.filter { $0.view != .shelf || shelfEnabled }
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(tabs) { tab in
+            ForEach(visibleTabs) { tab in
                     TabButton(label: tab.label, icon: tab.icon, selected: coordinator.currentView == tab.view) {
                         withAnimation(.smooth) {
                             coordinator.currentView = tab.view

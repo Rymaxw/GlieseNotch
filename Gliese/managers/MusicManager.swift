@@ -20,14 +20,15 @@ class MusicManager: ObservableObject {
 
     private var activeController: (any MediaControllerProtocol)?
     private let playbackClock = PlaybackClock()
+    private var clockSampleDate: Date?
+    private var clockSamplePosition: Double?
 
-    @Published var songTitle: String = "I'm Handsome"
-    @Published var artistName: String = "Me"
+    @Published var songTitle: String = ""
+    @Published var artistName: String = ""
     @Published var albumArt: NSImage = defaultImage
     @Published var isPlaying = false
-    @Published var album: String = "Self Love"
+    @Published var album: String = ""
     @Published var isPlayerIdle: Bool = true
-    @Published var animations: BoringAnimations = .init()
     @Published var avgColor: NSColor = .white
     @Published var bundleIdentifier: String? = nil
     @Published var songDuration: TimeInterval = 0
@@ -39,26 +40,16 @@ class MusicManager: ObservableObject {
     @Published var volume: Double = 0.5
     @Published var volumeControlSupported: Bool = true
     @ObservedObject var coordinator = BoringViewCoordinator.shared
-    @Published var usingAppIconForArtwork: Bool = false
-    @Published var currentLyrics: String = ""
-    @Published var isFetchingLyrics: Bool = false
-    @Published var syncedLyrics: [(time: Double, text: String)] = []
     @Published var canFavoriteTrack: Bool = false
     @Published var isFavoriteTrack: Bool = false
 
     private var artworkData: Data? = nil
     private var artworkGeneration = UUID()
 
-    private var lastArtworkTitle: String = "I'm Handsome"
-    private var lastArtworkArtist: String = "Me"
-    private var lastArtworkAlbum: String = "Self Love"
+    private var lastArtworkTitle: String = ""
+    private var lastArtworkArtist: String = ""
+    private var lastArtworkAlbum: String = ""
     private var lastArtworkBundleIdentifier: String? = nil
-
-    @Published var isFlipping: Bool = false
-    private var flipWorkItem: DispatchWorkItem?
-
-    @Published var isTransitioning: Bool = false
-    private var transitionWorkItem: DispatchWorkItem?
 
     init() {
         NotificationCenter.default.publisher(for: Notification.Name.mediaControllerChanged)
@@ -88,8 +79,6 @@ class MusicManager: ObservableObject {
         debounceIdleTask?.cancel()
         cancellables.removeAll()
         controllerCancellables.removeAll()
-        flipWorkItem?.cancel()
-        transitionWorkItem?.cancel()
 
         activeController?.stop()
         activeController = nil
@@ -111,8 +100,6 @@ class MusicManager: ObservableObject {
             } else {
                 return nil
             }
-        case .appleMusic:
-            newController = AppleMusicController()
         case .spotify:
             newController = SpotifyController()
         case .youtubeMusic:
@@ -137,10 +124,9 @@ class MusicManager: ObservableObject {
         let preferredType = Defaults[.mediaController]
         print("Preferred Media Controller: \(preferredType)")
 
-        let sanitizedPreference: MediaControllerType = (preferredType == .appleMusic) ? .nowPlaying : preferredType
-        let controllerType = (self.isNowPlayingDeprecated && sanitizedPreference == .nowPlaying)
+        let controllerType = (self.isNowPlayingDeprecated && preferredType == .nowPlaying)
             ? .spotify
-            : sanitizedPreference
+            : preferredType
 
         if let controller = createController(for: controllerType) {
             setActiveController(controller)
@@ -150,8 +136,6 @@ class MusicManager: ObservableObject {
     }
 
     private func setActiveController(_ controller: any MediaControllerProtocol) {
-        flipWorkItem?.cancel()
-
         activeController = controller
         
         self.canFavoriteTrack = controller.supportsFavorite
@@ -187,7 +171,7 @@ class MusicManager: ObservableObject {
         let previousTimestampDate = self.timestampDate
 
         if state.isPlaying != self.isPlaying {
-            NSLog("Playback state changed: \(state.isPlaying ? "Playing" : "Paused")")
+            NSLog("%@", "Playback state changed: \(state.isPlaying ? "Playing" : "Paused")")
             withAnimation(.smooth) {
                 self.isPlaying = state.isPlaying
                 self.updateIdleState(state: state.isPlaying)
@@ -209,10 +193,8 @@ class MusicManager: ObservableObject {
 
         if hasContentChange {
             artworkGeneration = UUID()
-            self.triggerFlipAnimation()
 
             if let artwork = state.artwork, let immediateImage = NSImage(data: artwork) {
-                self.usingAppIconForArtwork = false
                 withAnimation(.smooth) {
                     self.albumArt = immediateImage
                 }
@@ -221,7 +203,6 @@ class MusicManager: ObservableObject {
                 }
             } else if trackChanged {
                 let appIcon = AppIconAsNSImage(for: state.bundleIdentifier)
-                usingAppIconForArtwork = appIcon != nil
                 if let appIcon {
                     withAnimation(.smooth) {
                         albumArt = appIcon
@@ -315,10 +296,11 @@ class MusicManager: ObservableObject {
 
         if shouldReanchorClock {
             let validDuration: Double? = state.duration > 0 ? state.duration : nil
+            let anchorNow = Date()
             if state.isPlaying && effectiveRate > 0 {
                 let anchorLatency = (state.lastUpdated == .distantPast)
                     ? 0.0
-                    : max(0.0, Date().timeIntervalSince(state.lastUpdated))
+                    : max(0.0, anchorNow.timeIntervalSince(state.lastUpdated))
                 let adjusted = max(0.0, state.currentTime + anchorLatency * effectiveRate)
                 let clamped = validDuration.map { min(adjusted, $0) } ?? adjusted
                 playbackClock.apply(PlaybackSnapshot(
@@ -327,6 +309,8 @@ class MusicManager: ObservableObject {
                     playing: true,
                     rate: effectiveRate
                 ))
+                clockSampleDate = anchorNow
+                clockSamplePosition = playbackClock.position() ?? clamped
             } else {
                 let clamped = validDuration.map { min(max(0.0, state.currentTime), $0) } ?? max(0.0, state.currentTime)
                 playbackClock.apply(PlaybackSnapshot(
@@ -335,6 +319,8 @@ class MusicManager: ObservableObject {
                     playing: state.isPlaying,
                     rate: 0.0
                 ))
+                clockSampleDate = anchorNow
+                clockSamplePosition = playbackClock.position() ?? clamped
             }
         }
 
@@ -355,33 +341,6 @@ class MusicManager: ObservableObject {
         setFavorite(!isFavoriteTrack)
     }
 
-    @MainActor
-    private func toggleAppleMusicFavorite() async {
-        let runningApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music")
-        guard !runningApps.isEmpty else { return }
-
-        let script = """
-        tell application \"Music\"
-            if it is running then
-                try
-                    set loved of current track to (not loved of current track)
-                    return loved of current track
-                on error
-                    return false
-                end try
-            else
-                return false
-            end if
-        end tell
-        """
-
-        if let result = try? await AppleScriptHelper.execute(script) {
-            let loved = result.booleanValue
-            self.isFavoriteTrack = loved
-            self.forceUpdate()
-        }
-    }
-
     func setFavorite(_ favorite: Bool) {
         guard canFavoriteTrack else { return }
         guard let controller = activeController else { return }
@@ -393,126 +352,19 @@ class MusicManager: ObservableObject {
         }
     }
 
-    private func normalizedQuery(_ string: String) -> String {
-        string
-            .folding(options: .diacriticInsensitive, locale: .current)
-            .replacingOccurrences(of: "\u{FFFD}", with: "")
-    }
-
-    @MainActor
-    private func fetchLyricsFromWeb(title: String, artist: String) async {
-        let cleanTitle = normalizedQuery(title)
-        let cleanArtist = normalizedQuery(artist)
-        guard let encodedTitle = cleanTitle.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let encodedArtist = cleanArtist.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
-            self.currentLyrics = ""
-            self.isFetchingLyrics = false
-            return
-        }
-
-        let urlString = "https://lrclib.net/api/search?track_name=\(encodedTitle)&artist_name=\(encodedArtist)"
-        guard let url = URL(string: urlString) else {
-            self.currentLyrics = ""
-            self.isFetchingLyrics = false
-            return
-        }
-        do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                self.currentLyrics = ""
-                self.isFetchingLyrics = false
-                return
-            }
-            if let jsonArray = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-               let first = jsonArray.first {
-                let plain = (first["plainLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let synced = (first["syncedLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let resolved = plain.isEmpty ? synced : plain
-                self.currentLyrics = resolved
-                self.isFetchingLyrics = false
-                if !synced.isEmpty {
-                    self.syncedLyrics = self.parseLRC(synced)
-                } else {
-                    self.syncedLyrics = []
-                }
-            } else {
-                self.currentLyrics = ""
-                self.isFetchingLyrics = false
-                self.syncedLyrics = []
-            }
-        } catch {
-            self.currentLyrics = ""
-            self.isFetchingLyrics = false
-            self.syncedLyrics = []
-        }
-    }
-
-    private func parseLRC(_ lrc: String) -> [(time: Double, text: String)] {
-        var result: [(Double, String)] = []
-        lrc.split(separator: "\n").forEach { lineSub in
-            let line = String(lineSub)
-            let pattern = #"\[(\d{1,2}):(\d{2})(?:\.(\d{1,2}))?\]"#
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
-            let nsLine = line as NSString
-            if let match = regex.firstMatch(in: line, range: NSRange(location: 0, length: nsLine.length)) {
-                let minStr = nsLine.substring(with: match.range(at: 1))
-                let secStr = nsLine.substring(with: match.range(at: 2))
-                let csRange = match.range(at: 3)
-                let centiStr = csRange.location != NSNotFound ? nsLine.substring(with: csRange) : "0"
-                let minutes = Double(minStr) ?? 0
-                let seconds = Double(secStr) ?? 0
-                let centis = Double(centiStr) ?? 0
-                let time = minutes * 60 + seconds + centis / 100.0
-                let textStart = match.range.location + match.range.length
-                let text = nsLine.substring(from: textStart).trimmingCharacters(in: .whitespaces)
-                if !text.isEmpty {
-                    result.append((time, text))
-                }
-            }
-        }
-        return result.sorted { $0.0 < $1.0 }
-    }
-
-    func lyricLine(at elapsed: Double) -> String {
-        guard !syncedLyrics.isEmpty else { return currentLyrics }
-        var low = 0
-        var high = syncedLyrics.count - 1
-        var idx = 0
-        while low <= high {
-            let mid = (low + high) / 2
-            if syncedLyrics[mid].time <= elapsed {
-                idx = mid
-                low = mid + 1
-            } else {
-                high = mid - 1
-            }
-        }
-        return syncedLyrics[idx].text
-    }
-
-    private func triggerFlipAnimation() {
-        flipWorkItem?.cancel()
-
-        let workItem = DispatchWorkItem { [weak self] in
-            self?.isFlipping = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                self?.isFlipping = false
-            }
-        }
-
-        flipWorkItem = workItem
-        DispatchQueue.main.async(execute: workItem)
-    }
-
     private func updateIdleState(state: Bool) {
         if state {
             isPlayerIdle = false
             debounceIdleTask?.cancel()
         } else {
             debounceIdleTask?.cancel()
-            debounceIdleTask = Task { [weak self] in
-                guard let self = self else { return }
-                try? await Task.sleep(for: .seconds(Defaults[.waitInterval]))
+            debounceIdleTask = Task { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(for: .seconds(Defaults[.waitInterval]))
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled else { return }
                 withAnimation {
                     self.isPlayerIdle = !self.isPlaying
                 }
@@ -521,8 +373,13 @@ class MusicManager: ObservableObject {
     }
 
     public func estimatedPlaybackPosition(at date: Date = Date()) -> TimeInterval {
-        if let clockPosition = playbackClock.position() {
-            return clockPosition
+        if let sampleDate = clockSampleDate, let samplePosition = clockSamplePosition {
+            if isPlaying && playbackRate > 0 {
+                let dt = max(0, date.timeIntervalSince(sampleDate))
+                let estimated = max(0, samplePosition + dt * playbackRate)
+                return songDuration > 0 ? min(estimated, songDuration) : estimated
+            }
+            return songDuration > 0 ? min(max(0, samplePosition), songDuration) : max(0, samplePosition)
         }
         let timeDifference = (isPlaying && timestampDate != .distantPast)
             ? max(0, date.timeIntervalSince(timestampDate))
@@ -629,7 +486,9 @@ class MusicManager: ObservableObject {
         }
     }
     func skip(seconds: TimeInterval) {
-        let newPos = min(max(0, elapsedTime + seconds), songDuration)
+        let current = estimatedPlaybackPosition()
+        let raw = max(0, current + seconds)
+        let newPos = songDuration > 0 ? min(raw, songDuration) : raw
         seek(to: newPos)
     }
     

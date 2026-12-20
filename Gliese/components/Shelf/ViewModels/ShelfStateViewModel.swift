@@ -27,11 +27,12 @@ final class ShelfStateViewModel: ObservableObject {
         var merged = items
         var seen: Set<String> = Set(merged.map { $0.identityKey })
         for it in newItems {
-            guard merged.count < ShelfPolicy.defaultMaxItems else { break }
             let key = it.identityKey
-            if !seen.contains(key) {
+            if merged.count < ShelfPolicy.defaultMaxItems && !seen.contains(key) {
                 merged.append(it)
                 seen.insert(key)
+            } else if it.isTemporary {
+                it.cleanupStoredData()
             }
         }
         items = merged
@@ -94,27 +95,42 @@ final class ShelfStateViewModel: ObservableObject {
     }
 
     func cleanupInvalidItems() {
+        let snapshot: [(id: ShelfItem.ID, data: Data)] = items.compactMap { item in
+            if case .file(let data) = item.kind {
+                return (item.id, data)
+            }
+            return nil
+        }
+        guard !snapshot.isEmpty else { return }
+
         Task { [weak self] in
             guard let self else { return }
-            var keep: [ShelfItem] = []
+            var invalidIDs: Set<ShelfItem.ID> = []
+            for entry in snapshot {
+                let bookmark = Bookmark(data: entry.data)
+                if !(await bookmark.validate()) {
+                    invalidIDs.insert(entry.id)
+                }
+            }
+            guard !invalidIDs.isEmpty else { return }
+
             var removedURLs: [URL] = []
-            for item in self.items {
-                switch item.kind {
-                case .file(let data):
-                    let bookmark = Bookmark(data: data)
-                    if await bookmark.validate() {
-                        keep.append(item)
-                    } else {
+            var isNowEmpty = false
+            await MainActor.run {
+                var remaining: [ShelfItem] = []
+                for item in self.items {
+                    if invalidIDs.contains(item.id) {
                         if let url = item.cleanupStoredData(), url.isFileURL {
                             removedURLs.append(url)
                         }
+                    } else {
+                        remaining.append(item)
                     }
-                default:
-                    keep.append(item)
                 }
+                self.items = remaining
+                isNowEmpty = remaining.isEmpty
             }
-            await MainActor.run { self.items = keep }
-            if keep.isEmpty {
+            if isNowEmpty {
                 await ThumbnailService.shared.clearCache()
             } else {
                 for url in removedURLs {
@@ -137,7 +153,7 @@ final class ShelfStateViewModel: ObservableObject {
         guard case .file(let bookmarkData) = item.kind else { return nil }
         let result = Bookmark(data: bookmarkData).resolve()
         if let refreshed = result.refreshedData, refreshed != bookmarkData {
-            NSLog("Bookmark for \(item) stale; refreshing")
+            NSLog("%@", "Bookmark for \(item) stale; refreshing")
             onRefresh(refreshed)
         }
         return result.url

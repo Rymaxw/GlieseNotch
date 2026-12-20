@@ -19,7 +19,7 @@ final class YouTubeMusicHTTPClient: ObservableObject {
     }
     
     func authenticate() async throws -> String {
-        guard let url = URL(string: "\(baseURL)/auth/boringNotch") else {
+        guard let url = URL(string: "\(baseURL)/auth/gliese") else {
             throw YouTubeMusicError.invalidURL
         }
 
@@ -54,10 +54,6 @@ final class YouTubeMusicHTTPClient: ObservableObject {
 
     func toggleLike(token: String) async throws -> Data {
         return try await sendCommand(endpoint: "/like", method: "POST", token: token)
-    }
-
-    func toggleDislike(token: String) async throws -> Data {
-        return try await sendCommand(endpoint: "/dislike", method: "POST", token: token)
     }
     
     func sendCommand(
@@ -120,16 +116,20 @@ final class YouTubeMusicHTTPClient: ObservableObject {
 actor YouTubeMusicWebSocketClient {
     private var task: URLSessionWebSocketTask?
     private let session: URLSession
+    private let onConnect: (@Sendable () async -> Void)?
     private let onMessage: @Sendable (Data) async -> Void
-    private let onDisconnect: @Sendable () async -> Void
+    private let onDisconnect: @Sendable (Bool) async -> Void
+    private var isIntentionalDisconnect = false
     
     var isConnected: Bool { task != nil }
     
     init(
+        onConnect: (@Sendable () async -> Void)? = nil,
         onMessage: @escaping @Sendable (Data) async -> Void,
-        onDisconnect: @escaping @Sendable () async -> Void,
+        onDisconnect: @escaping @Sendable (Bool) async -> Void,
         session: URLSession = .shared
     ) {
+        self.onConnect = onConnect
         self.onMessage = onMessage
         self.onDisconnect = onDisconnect
         self.session = session
@@ -137,6 +137,7 @@ actor YouTubeMusicWebSocketClient {
     
     func connect(to url: URL, with token: String) async throws {
         await disconnect()
+        isIntentionalDisconnect = false
         
         var request = URLRequest(url: url)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -145,20 +146,27 @@ actor YouTubeMusicWebSocketClient {
         task = newTask
         newTask.resume()
         
-        Task { await listenForMessages() }
+        Task { await listenForMessages(currentTask: newTask) }
     }
     
     func disconnect() async {
-        task?.cancel(with: .goingAway, reason: nil)
+        isIntentionalDisconnect = true
+        let active = task
         task = nil
+        active?.cancel(with: .goingAway, reason: nil)
     }
     
-    private func listenForMessages() async {
-        guard let currentTask = task else { return }
-        
-        while !Task.isCancelled && task != nil {
+    private func listenForMessages(currentTask: URLSessionWebSocketTask) async {
+        var didReceiveMessage = false
+        var authFailed = false
+
+        while !Task.isCancelled && task === currentTask {
             do {
                 let message = try await currentTask.receive()
+                if !didReceiveMessage {
+                    didReceiveMessage = true
+                    await onConnect?()
+                }
                 
                 let data: Data
                 switch message {
@@ -172,11 +180,20 @@ actor YouTubeMusicWebSocketClient {
                 
                 await onMessage(data)
             } catch {
+                if let http = currentTask.response as? HTTPURLResponse,
+                   (http.statusCode == 401 || http.statusCode == 403) {
+                    authFailed = true
+                }
                 break
             }
         }
-        task = nil
-        await onDisconnect()
+
+        if task === currentTask {
+            task = nil
+            if !isIntentionalDisconnect {
+                await onDisconnect(authFailed)
+            }
+        }
     }
 }
 

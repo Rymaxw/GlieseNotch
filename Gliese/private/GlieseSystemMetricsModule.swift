@@ -41,6 +41,8 @@ final class GlieseSystemMetricsManager: ObservableObject {
         initialWarmupTask = nil
         sampleTimer?.invalidate()
         sampleTimer = nil
+        cpuMeter.reset()
+        cpuState = .collecting
     }
 
     func sampleOnce() {
@@ -58,12 +60,15 @@ final class GlieseSystemMetricsManager: ObservableObject {
     }
 
     private func readCPUTickSample() -> CPUTickSample? {
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
+
         var numCPUs: natural_t = 0
         var cpuInfo: processor_info_array_t?
         var numCPUInfo: mach_msg_type_number_t = 0
 
         let kr = host_processor_info(
-            mach_host_self(),
+            host,
             PROCESSOR_CPU_LOAD_INFO,
             &numCPUs,
             &cpuInfo,
@@ -76,6 +81,9 @@ final class GlieseSystemMetricsManager: ObservableObject {
             let deallocSize = vm_size_t(numCPUInfo) * vm_size_t(MemoryLayout<integer_t>.stride)
             vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), deallocSize)
         }
+        guard Int(numCPUInfo) >= Int(numCPUs) * Int(CPU_STATE_MAX) else {
+            return nil
+        }
 
         var totalUser: UInt64 = 0
         var totalSystem: UInt64 = 0
@@ -84,10 +92,10 @@ final class GlieseSystemMetricsManager: ObservableObject {
 
         for i in 0..<Int(numCPUs) {
             let base = Int(CPU_STATE_MAX) * i
-            totalUser &+= UInt64(max(0, info[base + Int(CPU_STATE_USER)]))
-            totalSystem &+= UInt64(max(0, info[base + Int(CPU_STATE_SYSTEM)]))
-            totalIdle &+= UInt64(max(0, info[base + Int(CPU_STATE_IDLE)]))
-            totalNice &+= UInt64(max(0, info[base + Int(CPU_STATE_NICE)]))
+            totalUser &+= UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_USER)]))
+            totalSystem &+= UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_SYSTEM)]))
+            totalIdle &+= UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_IDLE)]))
+            totalNice &+= UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_NICE)]))
         }
 
         return CPUTickSample(
@@ -106,23 +114,30 @@ final class GlieseSystemMetricsManager: ObservableObject {
             return nil
         }
 
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
+
         var pageSize: vm_size_t = 0
-        host_page_size(mach_host_self(), &pageSize)
+        host_page_size(host, &pageSize)
         let resolvedPageSize = UInt64(pageSize > 0 ? pageSize : 16_384)
 
         var vmStats = vm_statistics64()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
         let kr = withUnsafeMutablePointer(to: &vmStats) { ptr in
             ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, intPtr, &count)
+                host_statistics64(host, HOST_VM_INFO64, intPtr, &count)
             }
         }
         guard kr == KERN_SUCCESS else { return nil }
 
+        let internalPages = UInt64(vmStats.internal_page_count)
+        let purgeablePages = UInt64(vmStats.purgeable_count)
+        let appPages = internalPages > purgeablePages ? (internalPages - purgeablePages) : 0
+
         let sample = MemoryLoadSample(
             physicalBytes: physicalMemory,
             pageSizeBytes: resolvedPageSize,
-            activePages: UInt64(vmStats.active_count),
+            activePages: appPages,
             wiredPages: UInt64(vmStats.wire_count),
             compressedPages: UInt64(vmStats.compressor_page_count),
             freePages: UInt64(vmStats.free_count),

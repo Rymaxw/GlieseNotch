@@ -8,6 +8,13 @@ final class YouTubeMusicController: MediaControllerProtocol {
     )
 
     private var artworkFetchTask: Task<Void, Never>?
+    private var artworkGeneration: UInt64 = 0
+    private var pollingTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    private var appStateObserver: Task<Void, Never>?
+    private var webSocketClient: YouTubeMusicWebSocketClient?
+    private var reconnectDelay: TimeInterval = 1.0
+    private var isStopped = false
     
     var playbackStatePublisher: AnyPublisher<PlaybackState, Never> {
         $playbackState.eraseToAnyPublisher()
@@ -22,9 +29,8 @@ final class YouTubeMusicController: MediaControllerProtocol {
     func setFavorite(_ favorite: Bool) async {
         do {
             let token = try await authManager.authenticate()
-            if favorite && !playbackState.isFavorite {
-                _ = try await httpClient.toggleLike(token: token)
-            } else if !favorite && playbackState.isFavorite {
+            let currentFavorite = await MainActor.run { self.playbackState.isFavorite }
+            if favorite != currentFavorite {
                 _ = try await httpClient.toggleLike(token: token)
             }
             try? await Task.sleep(for: .milliseconds(150))
@@ -37,11 +43,6 @@ final class YouTubeMusicController: MediaControllerProtocol {
     private let configuration: YouTubeMusicConfiguration
     private let httpClient: YouTubeMusicHTTPClient
     private let authManager: YouTubeMusicAuthManager
-    private var webSocketClient: YouTubeMusicWebSocketClient?
-    
-    private var updateTimer: Timer?
-    private var appStateObserver: Task<Void, Never>?
-    private var reconnectDelay: TimeInterval = 1.0
     
     init(configuration: YouTubeMusicConfiguration = .default) {
         self.configuration = configuration
@@ -50,8 +51,28 @@ final class YouTubeMusicController: MediaControllerProtocol {
         
         setupAppStateObserver()
         
-        Task {
-            await initializeIfAppActive()
+        Task { @MainActor [weak self] in
+            self?.startReconnectLoop(immediate: true)
+        }
+    }
+
+    deinit {
+        stop()
+    }
+
+    func stop() {
+        isStopped = true
+        appStateObserver?.cancel()
+        appStateObserver = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        pollingTask?.cancel()
+        pollingTask = nil
+        artworkFetchTask?.cancel()
+        artworkFetchTask = nil
+        if let client = webSocketClient {
+            webSocketClient = nil
+            Task { await client.disconnect() }
         }
     }
     
@@ -92,8 +113,8 @@ final class YouTubeMusicController: MediaControllerProtocol {
     }
     
     func updatePlaybackInfo() async {
-        guard isActive() else {
-            resetPlaybackState()
+        guard !isStopped, isActive() else {
+            await MainActor.run { self.resetPlaybackState() }
             return
         }
         
@@ -103,20 +124,16 @@ final class YouTubeMusicController: MediaControllerProtocol {
             await updatePlaybackState(with: response)
             do {
                 let likeResp = try await httpClient.getLikeState(token: token)
-                var newState = playbackState
-                    if let state = likeResp.state {
-                        switch state.uppercased() {
-                        case "LIKE":
-                            newState.isFavorite = true
-                        case "DISLIKE":
-                            newState.isFavorite = false
-                        default:
-                            newState.isFavorite = false
-                        }
-                    } else {
+                await MainActor.run {
+                    var newState = self.playbackState
+                    switch likeResp.state?.uppercased() {
+                    case "LIKE":
+                        newState.isFavorite = true
+                    default:
                         newState.isFavorite = false
                     }
-                playbackState = newState
+                    self.playbackState = newState
+                }
             } catch {
             }
         } catch YouTubeMusicError.authenticationRequired {
@@ -135,6 +152,7 @@ final class YouTubeMusicController: MediaControllerProtocol {
                     )
                     
                     for await notification in launchNotifications {
+                        guard !Task.isCancelled else { break }
                         await self?.handleAppLaunched(notification)
                     }
                 }
@@ -145,6 +163,7 @@ final class YouTubeMusicController: MediaControllerProtocol {
                     )
                     
                     for await notification in terminateNotifications {
+                        guard !Task.isCancelled else { break }
                         await self?.handleAppTerminated(notification)
                     }
                 }
@@ -153,12 +172,16 @@ final class YouTubeMusicController: MediaControllerProtocol {
     }
     
     private func handleAppLaunched(_ notification: Notification) async {
-        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+        guard !isStopped,
+              let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               app.bundleIdentifier == configuration.bundleIdentifier else {
             return
         }
         
-        await initializeIfAppActive()
+        await MainActor.run {
+            self.reconnectDelay = self.configuration.reconnectDelay.lowerBound
+            self.startReconnectLoop(immediate: true)
+        }
     }
     
     private func handleAppTerminated(_ notification: Notification) async {
@@ -167,60 +190,100 @@ final class YouTubeMusicController: MediaControllerProtocol {
             return
         }
         
-        Task { @MainActor in
-            stopPeriodicUpdates()
-            appStateObserver?.cancel()
+        let clientToClose = await MainActor.run { () -> YouTubeMusicWebSocketClient? in
+            self.reconnectTask?.cancel()
+            self.reconnectTask = nil
+            self.stopPeriodicUpdates()
+            let existing = self.webSocketClient
+            self.webSocketClient = nil
+            self.resetPlaybackState()
+            return existing
         }
-        
-        Task {
-            await webSocketClient?.disconnect()
-            webSocketClient = nil
+        await clientToClose?.disconnect()
+    }
+
+    @MainActor
+    private func startReconnectLoop(immediate: Bool) {
+        guard !isStopped, isActive() else { return }
+        guard reconnectTask == nil else { return }
+
+        reconnectTask = Task { @MainActor [weak self] in
+            var firstAttempt = immediate
+            while !Task.isCancelled {
+                guard let self, !self.isStopped, self.isActive() else { break }
+                if !firstAttempt {
+                    let delay = self.reconnectDelay
+                    self.reconnectDelay = min(delay * 2, self.configuration.reconnectDelay.upperBound)
+                    do {
+                        try await Task.sleep(for: .seconds(delay))
+                    } catch {
+                        break
+                    }
+                }
+                firstAttempt = false
+                guard !Task.isCancelled, !self.isStopped, self.isActive() else { break }
+
+                do {
+                    let token = try await self.authManager.authenticate()
+                    let connected = await self.setupWebSocketIfPossible(token: token)
+                    if connected {
+                        await self.updatePlaybackInfo()
+                        break
+                    }
+                } catch {
+                    print("[YouTubeMusicController] Failed to initialize: \(error)")
+                    self.startPeriodicUpdates()
+                }
+            }
+            self?.reconnectTask = nil
         }
-        
-        resetPlaybackState()
     }
     
-    private func initializeIfAppActive() async {
-        guard isActive() else { return }
-        
-        do {
-            let token = try await authManager.authenticate()
-            await setupWebSocketIfPossible(token: token)
-            await startPeriodicUpdates()
-            await updatePlaybackInfo()
-        } catch {
-            print("[YouTubeMusicController] Failed to initialize: \(error)")
-            await scheduleReconnect()
-        }
-    }
-    
-    private func setupWebSocketIfPossible(token: String) async {
+    @MainActor
+    private func setupWebSocketIfPossible(token: String) async -> Bool {
+        guard !isStopped else { return false }
         guard let wsURL = WebSocketURLBuilder.buildURL(from: configuration.baseURL) else {
             print("[YouTubeMusicController] Failed to build WebSocket URL")
-            return
+            return false
+        }
+
+        if let previous = webSocketClient {
+            webSocketClient = nil
+            await previous.disconnect()
         }
         
         let client = YouTubeMusicWebSocketClient(
+            onConnect: { [weak self] in
+                await MainActor.run {
+                    guard let self else { return }
+                    self.reconnectDelay = self.configuration.reconnectDelay.lowerBound
+                    self.stopPeriodicUpdates()
+                }
+            },
             onMessage: { [weak self] data in
                 await self?.handleWebSocketMessage(data)
             },
-            onDisconnect: { [weak self] in
-                await self?.handleWebSocketDisconnect()
+            onDisconnect: { [weak self] authFailed in
+                await self?.handleWebSocketDisconnect(authFailed: authFailed)
             }
         )
         
         do {
             try await client.connect(to: wsURL, with: token)
+            guard !isStopped else {
+                await client.disconnect()
+                return false
+            }
             webSocketClient = client
-            stopPeriodicUpdates()
-            reconnectDelay = configuration.reconnectDelay.lowerBound
+            return true
         } catch {
             print("[YouTubeMusicController] WebSocket connection failed: \(error)")
-            await scheduleReconnect()
+            return false
         }
     }
     
     private func handleWebSocketMessage(_ data: Data) async {
+        guard !isStopped else { return }
         guard let message = WebSocketMessage(from: data) else {
             if let response = try? JSONDecoder().decode(PlaybackResponse.self, from: data) {
                 await updatePlaybackState(with: response)
@@ -245,77 +308,89 @@ final class YouTubeMusicController: MediaControllerProtocol {
             }
             guard let newPosition = position else { return }
 
-            var copied = playbackState
-            copied.currentTime = newPosition
-            copied.lastUpdated = Date()
-            playbackState = copied
+            await MainActor.run {
+                var copied = self.playbackState
+                copied.currentTime = newPosition
+                copied.lastUpdated = Date()
+                self.playbackState = copied
+            }
 
         case .repeatChanged:
             guard let data = message.extractData() else { return }
-            var copy = playbackState
-
-            if let repeatStr = data["repeat"] as? String {
-                switch repeatStr.uppercased() {
-                case "NONE": copy.repeatMode = .off
-                case "ALL": copy.repeatMode = .all
-                case "ONE": copy.repeatMode = .one
-                default: break
+            await MainActor.run {
+                var copy = self.playbackState
+                if let repeatStr = data["repeat"] as? String {
+                    switch repeatStr.uppercased() {
+                    case "NONE": copy.repeatMode = .off
+                    case "ALL": copy.repeatMode = .all
+                    case "ONE": copy.repeatMode = .one
+                    default: break
+                    }
                 }
+                copy.lastUpdated = Date()
+                if copy != self.playbackState { self.playbackState = copy }
             }
-            copy.lastUpdated = Date()
-            if copy != playbackState { playbackState = copy }
 
         case .shuffleChanged:
             guard let data = message.extractData() else { return }
-            var copy = playbackState
-            if let shuffle = data["shuffle"] as? Bool { copy.isShuffled = shuffle }
-            else if let shuffle = data["isShuffled"] as? Bool { copy.isShuffled = shuffle }
-            copy.lastUpdated = Date()
-            if copy != playbackState { playbackState = copy }
+            await MainActor.run {
+                var copy = self.playbackState
+                if let shuffle = data["shuffle"] as? Bool { copy.isShuffled = shuffle }
+                else if let shuffle = data["isShuffled"] as? Bool { copy.isShuffled = shuffle }
+                copy.lastUpdated = Date()
+                if copy != self.playbackState { self.playbackState = copy }
+            }
 
         case .volumeChanged:
             guard let data = message.extractData() else { return }
-            var copy = playbackState
-            if let volume = data["volume"] as? Double {
-                copy.volume = volume / 100.0
-            } else if let volume = data["volume"] as? Int {
-                copy.volume = Double(volume) / 100.0
-            }
-            copy.lastUpdated = Date()
-            if copy != playbackState { playbackState = copy }
-        }
-    }
-    
-    private func handleWebSocketDisconnect() async {
-        webSocketClient = nil
-        await startPeriodicUpdates()
-        await scheduleReconnect()
-    }
-    
-    private func scheduleReconnect() async {
-        try? await Task.sleep(for: .seconds(reconnectDelay))
-        reconnectDelay = min(reconnectDelay * 2, configuration.reconnectDelay.upperBound)
-        
-        if isActive() {
-            await initializeIfAppActive()
-        }
-    }
-    
-    private func startPeriodicUpdates() async {
-        guard isActive() && webSocketClient == nil else { return }
-        
-        stopPeriodicUpdates()
-        
-        updateTimer = Timer.scheduledTimer(withTimeInterval: configuration.updateInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                await self?.updatePlaybackInfo()
+            await MainActor.run {
+                var copy = self.playbackState
+                if let volume = data["volume"] as? Double {
+                    copy.volume = volume / 100.0
+                } else if let volume = data["volume"] as? Int {
+                    copy.volume = Double(volume) / 100.0
+                }
+                copy.lastUpdated = Date()
+                if copy != self.playbackState { self.playbackState = copy }
             }
         }
     }
     
+    private func handleWebSocketDisconnect(authFailed: Bool) async {
+        guard !isStopped else { return }
+        if authFailed {
+            await authManager.invalidateToken()
+        }
+        await MainActor.run {
+            self.webSocketClient = nil
+            guard !self.isStopped, self.isActive() else { return }
+            self.startPeriodicUpdates()
+            self.startReconnectLoop(immediate: false)
+        }
+    }
+
+    @MainActor
+    private func startPeriodicUpdates() {
+        guard !isStopped, isActive(), webSocketClient == nil, pollingTask == nil else { return }
+        let interval = configuration.updateInterval
+        pollingTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(interval))
+                } catch {
+                    break
+                }
+                guard let self, !self.isStopped, self.isActive(), self.webSocketClient == nil else { break }
+                await self.updatePlaybackInfo()
+            }
+            self?.pollingTask = nil
+        }
+    }
+
+    @MainActor
     private func stopPeriodicUpdates() {
-        updateTimer?.invalidate()
-        updateTimer = nil
+        pollingTask?.cancel()
+        pollingTask = nil
     }
 
     func pollPlaybackState() async {
@@ -344,26 +419,33 @@ final class YouTubeMusicController: MediaControllerProtocol {
                 token: token
             )
             if endpoint == "/shuffle" {
-                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let shuffleState = json["state"] as? Bool {
-                    playbackState.isShuffled = shuffleState
-                } else {
-                    playbackState.isShuffled = !playbackState.isShuffled
+                await MainActor.run {
+                    if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let shuffleState = json["state"] as? Bool {
+                        self.playbackState.isShuffled = shuffleState
+                    } else {
+                        self.playbackState.isShuffled.toggle()
+                    }
                 }
             } else if endpoint == "/repeat-mode" {
-                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    if let mode = json["mode"] as? String { updateRepeatMode(mode) }
+                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let mode = json["mode"] as? String {
+                    await MainActor.run { self.updateRepeatMode(mode) }
                 }
-            }  else if endpoint == "/switch-repeat" {
-                let nextMode: RepeatMode
-                switch playbackState.repeatMode {
-                case .off: nextMode = .all
-                case .all: nextMode = .one
-                case .one: nextMode = .off
+            } else if endpoint == "/switch-repeat" {
+                await MainActor.run {
+                    switch self.playbackState.repeatMode {
+                    case .off: self.playbackState.repeatMode = .all
+                    case .all: self.playbackState.repeatMode = .one
+                    case .one: self.playbackState.repeatMode = .off
+                    }
                 }
-                playbackState.repeatMode = nextMode
-            } else if refresh && webSocketClient == nil {
-                try? await Task.sleep(for: .milliseconds(100))
-                await updatePlaybackInfo()
+            } else if refresh {
+                let needsPoll = await MainActor.run { self.webSocketClient == nil }
+                if needsPoll {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    await updatePlaybackInfo()
+                }
             }
         } catch YouTubeMusicError.authenticationRequired {
             await authManager.invalidateToken()
@@ -373,78 +455,93 @@ final class YouTubeMusicController: MediaControllerProtocol {
     }
     
     private func updatePlaybackState(with response: PlaybackResponse) async {
-        var newState = playbackState
-        
-        newState.isPlaying = !response.isPaused
+        await MainActor.run {
+            guard !self.isStopped else { return }
+            var newState = self.playbackState
+            
+            newState.isPlaying = !response.isPaused
 
-        if let title = response.title {
-            newState.title = title
-        }
-
-        if let artist = response.artist {
-            newState.artist = artist
-        }
-
-        if let album = response.album {
-            newState.album = album
-        }
-
-        if let elapsed = response.elapsedSeconds {
-            newState.currentTime = elapsed
-        }
-
-        if let duration = response.songDuration {
-            newState.duration = duration
-        }
-
-        newState.lastUpdated = Date()
-        
-        if let shuffled = response.isShuffled {
-            newState.isShuffled = shuffled
-        }
-        
-        if let mode = response.repeatMode {
-            switch mode {
-            case 0: newState.repeatMode = .off
-            case 1: newState.repeatMode = .all
-            case 2: newState.repeatMode = .one
-            default: break
+            if let title = response.title {
+                newState.title = title
             }
-        }
 
-        if let volume = response.volume {
-            newState.volume = volume / 100.0
-        }
+            if let artist = response.artist {
+                newState.artist = artist
+            }
 
-        let shouldPublish = (newState != playbackState) || (newState.isPlaying && response.elapsedSeconds != nil)
-        if shouldPublish {
-            let trackChanged = newState.title != playbackState.title || newState.artist != playbackState.artist
-            playbackState = newState
+            if let album = response.album {
+                newState.album = album
+            }
 
-            if trackChanged || playbackState.artwork == nil {
-                artworkFetchTask?.cancel()
-                artworkFetchTask = nil
+            if let elapsed = response.elapsedSeconds {
+                newState.currentTime = elapsed
+            }
+
+            if let duration = response.songDuration {
+                newState.duration = duration
+            }
+
+            newState.lastUpdated = Date()
+            
+            if let shuffled = response.isShuffled {
+                newState.isShuffled = shuffled
+            }
+            
+            if let mode = response.repeatMode {
+                switch mode {
+                case 0: newState.repeatMode = .off
+                case 1: newState.repeatMode = .all
+                case 2: newState.repeatMode = .one
+                default: break
+                }
+            }
+
+            if let volume = response.volume {
+                newState.volume = volume / 100.0
+            }
+
+            let shouldPublish = (newState != self.playbackState) || (newState.isPlaying && response.elapsedSeconds != nil)
+            guard shouldPublish else { return }
+
+            let trackChanged = newState.title != self.playbackState.title || newState.artist != self.playbackState.artist
+            self.playbackState = newState
+
+            if trackChanged || self.playbackState.artwork == nil {
+                self.artworkFetchTask?.cancel()
+                self.artworkFetchTask = nil
+                self.artworkGeneration &+= 1
+                let artGen = self.artworkGeneration
 
                 if let artworkURL = response.imageSrc,
                    let url = URL(string: artworkURL) {
                     let expectedTitle = newState.title
                     let expectedArtist = newState.artist
-                    artworkFetchTask = Task {
+                    self.artworkFetchTask = Task { [weak self] in
                         do {
                             let data = try await ImageService.shared.fetchImageData(from: url)
-                            await MainActor.run { [weak self] in
+                            await MainActor.run {
                                 guard let self,
+                                      !self.isStopped,
+                                      self.artworkGeneration == artGen,
                                       self.playbackState.title == expectedTitle,
                                       self.playbackState.artist == expectedArtist else { return }
                                 self.playbackState.artwork = data
+                                self.artworkFetchTask = nil
                             }
-                        } catch { }
+                        } catch {
+                            await MainActor.run {
+                                if self?.artworkGeneration == artGen {
+                                    self?.artworkFetchTask = nil
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
     
+    @MainActor
     private func resetPlaybackState() {
         playbackState = PlaybackState(
             bundleIdentifier: configuration.bundleIdentifier,
@@ -459,7 +556,8 @@ final class YouTubeMusicController: MediaControllerProtocol {
         NSWorkspace.shared.open(url)
     }
 
-     private func updateRepeatMode(_ mode: String) {
+    @MainActor
+    private func updateRepeatMode(_ mode: String) {
         var target: RepeatMode? = nil
         switch mode {
             case "NONE": target = .off

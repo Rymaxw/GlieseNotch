@@ -65,12 +65,14 @@ struct ShelfItemView: View {
                 quickLookService.show(urls: urls, selectFirst: true)
             }
         }
+        .onChange(of: item) { _, newItem in
+            viewModel.updateItem(newItem)
+        }
         .onChange(of: viewModel.thumbnail) { _, _ in
             Task {
                 cachedPreviewImage = await renderDragPreview()
             }
         }
-        .quickLookPresenter(using: quickLookService)
     }
 
     private var iconView: some View {
@@ -273,7 +275,7 @@ private struct DraggableClickHandler<Content: View>: NSViewRepresentable {
                 
                 if url.startAccessingSecurityScopedResource() {
                     draggedURLs.append(url)
-                    NSLog("🔐 Started security-scoped access for drag: \(url.path)")
+                    NSLog("%@", "🔐 Started security-scoped access for drag: \(url.path)")
                 }
                 
                 pasteboardItem.setString(url.absoluteString, forType: .fileURL)
@@ -316,7 +318,7 @@ private struct DraggableClickHandler<Content: View>: NSViewRepresentable {
 
             for url in draggedURLs {
                 url.stopAccessingSecurityScopedResource()
-                NSLog("🔐 Stopped security-scoped access after drag: \(url.path)")
+                NSLog("%@", "🔐 Stopped security-scoped access after drag: \(url.path)")
             }
             draggedURLs.removeAll()
 

@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import GlieseCore
+import ImageIO
 import SwiftUI
 
 @MainActor
@@ -22,7 +23,9 @@ final class GlieseClipboardManager: ObservableObject {
     private var pollTimer: Timer?
 
     private init() {
-        self.lastObservedChangeCount = NSPasteboard.general.changeCount
+        let initialCount = NSPasteboard.general.changeCount
+        self.lastObservedChangeCount = initialCount
+        store.setOptIn(true, currentChangeCount: initialCount)
         startPolling()
     }
 
@@ -92,15 +95,29 @@ final class GlieseClipboardManager: ObservableObject {
         guard currentCount != lastObservedChangeCount else { return }
         lastObservedChangeCount = currentCount
 
-        let rawTypes = Set((pb.types ?? []).map(\.rawValue))
+        var rawTypes = Set((pb.types ?? []).map(\.rawValue))
+        if let items = pb.pasteboardItems {
+            for item in items {
+                for type in item.types {
+                    rawTypes.insert(type.rawValue)
+                }
+            }
+        }
+
         let frontApp = NSWorkspace.shared.frontmostApplication
         let sourceBundle = frontApp?.bundleIdentifier
         let sourceName = frontApp?.localizedName
 
-        if let str = pb.string(forType: .string), !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            _ = store.capture(
+        guard rawTypes.isDisjoint(with: ClipboardMemoryStore.sensitivePasteboardTypes) else { return }
+        if let sourceBundle, store.ignoredAppBundleIDs.contains(sourceBundle) { return }
+
+        if rawTypes.contains(NSPasteboard.PasteboardType.string.rawValue),
+           let str = pb.string(forType: .string),
+           !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            _ = store.ingest(
+                changeCount: currentCount,
+                pasteboardTypes: rawTypes,
                 payload: .text(str),
-                pasteboardTypes: rawTypes,
                 sourceAppBundleID: sourceBundle,
                 sourceAppName: sourceName
             )
@@ -108,12 +125,14 @@ final class GlieseClipboardManager: ObservableObject {
             return
         }
 
-        if let pngData = pb.data(forType: .png),
-           let image = NSImage(data: pngData) {
-            let size = image.size
-            _ = store.capture(
-                payload: .image(data: pngData, width: Int(size.width), height: Int(size.height), uti: "public.png"),
+        if rawTypes.contains(NSPasteboard.PasteboardType.png.rawValue),
+           let pngData = pb.data(forType: .png),
+           pngData.count <= store.maxImageBytes,
+           let dims = Self.pixelDimensions(from: pngData) {
+            _ = store.ingest(
+                changeCount: currentCount,
                 pasteboardTypes: rawTypes,
+                payload: .image(data: pngData, width: dims.width, height: dims.height, uti: "public.png"),
                 sourceAppBundleID: sourceBundle,
                 sourceAppName: sourceName
             )
@@ -121,17 +140,44 @@ final class GlieseClipboardManager: ObservableObject {
             return
         }
 
-        if let tiffData = pb.data(forType: .tiff),
-           let bitmap = NSBitmapImageRep(data: tiffData),
-           let pngData = bitmap.representation(using: .png, properties: [:]) {
-            _ = store.capture(
-                payload: .image(data: pngData, width: bitmap.pixelsWide, height: bitmap.pixelsHigh, uti: "public.png"),
-                pasteboardTypes: rawTypes,
-                sourceAppBundleID: sourceBundle,
-                sourceAppName: sourceName
-            )
-            syncPublishedState()
+        let maxRawTiffBytes = 32 * 1024 * 1024
+        if rawTypes.contains(NSPasteboard.PasteboardType.tiff.rawValue),
+           let tiffData = pb.data(forType: .tiff),
+           tiffData.count <= maxRawTiffBytes {
+            Task.detached(priority: .utility) { [weak self] in
+                guard let bitmap = NSBitmapImageRep(data: tiffData),
+                      bitmap.pixelsWide > 0,
+                      bitmap.pixelsHigh > 0,
+                      let pngData = bitmap.representation(using: .png, properties: [:]) else {
+                    return
+                }
+                let width = bitmap.pixelsWide
+                let height = bitmap.pixelsHigh
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    _ = self.store.ingest(
+                        changeCount: currentCount,
+                        pasteboardTypes: rawTypes,
+                        payload: .image(data: pngData, width: width, height: height, uti: "public.png"),
+                        sourceAppBundleID: sourceBundle,
+                        sourceAppName: sourceName
+                    )
+                    self.syncPublishedState()
+                }
+            }
         }
+    }
+
+    private static func pixelDimensions(from imageData: Data) -> (width: Int, height: Int)? {
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int,
+              width > 0,
+              height > 0 else {
+            return nil
+        }
+        return (width, height)
     }
 
     private func syncPublishedState() {

@@ -323,12 +323,7 @@ public enum LyricsMatcher {
             let normArtist = normalizeTokenString(cleanArtist)
             let normPrimaryArtist = normalizeTokenString(extractPrimaryArtist(cleanArtist))
 
-            let artistMatchesLHS = !normArtist.isEmpty && (
-                normArtist == normLHS ||
-                normPrimaryArtist == normLHS ||
-                normArtist.contains(normLHS) ||
-                normLHS.contains(normPrimaryArtist)
-            )
+            let artistMatchesLHS = !normArtist.isEmpty && artistTokensMatch(lhs: normLHS, artist: normArtist, primaryArtist: normPrimaryArtist)
             let artistLooksGeneric = cleanArtist.isEmpty || isGenericChannelName(cleanArtist)
 
             if artistMatchesLHS {
@@ -381,7 +376,9 @@ public enum LyricsMatcher {
         let normTitle = normalizeTokenString(query.title)
         let normArtist = normalizeTokenString(query.artist)
         let normAlbum = normalizeTokenString(query.album ?? "")
-        let durBucket = query.durationSeconds.map { String(Int($0.rounded())) } ?? "unknown"
+        let durBucket = query.durationSeconds.map {
+            String(Int(min(max($0, 0), 86_400 * 7).rounded()))
+        } ?? "unknown"
         let hints = query.versionHints.sorted().map(\.rawValue).joined(separator: ",")
         return "v\(cacheSchemaVersion)|t:\(normTitle)|a:\(normArtist)|al:\(normAlbum)|d:\(durBucket)|h:\(hints)"
     }
@@ -443,7 +440,7 @@ public enum LyricsMatcher {
             let candNormArtist = normalizeTokenString(candidate.artistName)
             let candPrimaryArtist = normalizeTokenString(extractPrimaryArtist(candidate.artistName))
 
-            let titleExact = (candNormTitle == queryNormTitle) || (!cleanNormTitle.isEmpty && candNormTitle == cleanNormTitle)
+            let titleExact = (!queryNormTitle.isEmpty && candNormTitle == queryNormTitle) || (!cleanNormTitle.isEmpty && candNormTitle == cleanNormTitle)
             let titleCoreMatch = !queryCoreTitle.isEmpty && (candCoreTitle == queryCoreTitle)
             guard titleExact || titleCoreMatch else { continue }
 
@@ -468,6 +465,7 @@ public enum LyricsMatcher {
             let candHints = extractVersionHints(title: candidate.trackName, album: candidate.albumName)
             let candCritical = candHints.intersection(criticalHints)
             let versionMatches = (candCritical == queryCritical)
+                || (candidate.instrumental && candCritical.union([.instrumental]) == queryCritical)
 
             let durationDelta: Double? = {
                 guard let qd = query.durationSeconds, let cd = candidate.durationSeconds else { return nil }
@@ -574,6 +572,28 @@ public enum LyricsMatcher {
             }
             return lhs.candidate.id > rhs.candidate.id
         }
+    }
+
+    private static func artistTokensMatch(lhs: String, artist: String, primaryArtist: String) -> Bool {
+        if lhs == artist || (!primaryArtist.isEmpty && lhs == primaryArtist) {
+            return true
+        }
+        guard lhs.count >= 2 else { return false }
+        let lhsTokens = lhs.split(separator: " ")
+        let artistTokens = artist.split(separator: " ")
+        let primaryTokens = primaryArtist.split(separator: " ")
+        guard !lhsTokens.isEmpty, !artistTokens.isEmpty else { return false }
+
+        if lhsTokens.count == artistTokens.count && lhsTokens == artistTokens {
+            return true
+        }
+        if !primaryTokens.isEmpty && lhsTokens.prefix(primaryTokens.count).elementsEqual(primaryTokens) {
+            return true
+        }
+        if lhsTokens.count >= 1 && artistTokens.starts(with: lhsTokens) {
+            return true
+        }
+        return false
     }
 
     private static func tokenize(_ raw: String) -> Set<String> {

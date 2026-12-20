@@ -14,8 +14,11 @@ final class DragDetector {
     private var mouseDownMonitor: Any?
     private var mouseDraggedMonitor: Any?
     private var mouseUpMonitor: Any?
+    private var localMouseUpMonitor: Any?
+    private var localEscapeMonitor: Any?
 
     private var pasteboardChangeCount: Int = -1
+    private var lastPasteboardCheckTime: TimeInterval = 0
     private var isDragging: Bool = false
     private var isContentDragging: Bool = false
     private var hasEnteredNotchRegion: Bool = false
@@ -36,25 +39,37 @@ final class DragDetector {
         return dragPasteboard.types?.contains(where: validTypes.contains) ?? false
     }
 
+    private func resetDragState() {
+        isDragging = false
+        isContentDragging = false
+        hasEnteredNotchRegion = false
+        pasteboardChangeCount = -1
+        lastPasteboardCheckTime = 0
+    }
+
     func startMonitoring() {
         stopMonitoring()
 
         mouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] _ in
             guard let self = self else { return }
             self.pasteboardChangeCount = self.dragPasteboard.changeCount
+            self.lastPasteboardCheckTime = ProcessInfo.processInfo.systemUptime
             self.isDragging = true
             self.isContentDragging = false
             self.hasEnteredNotchRegion = false
         }
 
-        mouseDraggedMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged]) { [weak self] event in
-            guard let self = self else { return }
-            guard self.isDragging else { return }
+        mouseDraggedMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged]) { [weak self] _ in
+            guard let self = self, self.isDragging else { return }
 
-            let newContent = self.dragPasteboard.changeCount != self.pasteboardChangeCount
-            
-            if newContent && !self.isContentDragging && self.hasValidDragContent() {
-                self.isContentDragging = true
+            if !self.isContentDragging {
+                let now = ProcessInfo.processInfo.systemUptime
+                if (now - self.lastPasteboardCheckTime) >= 0.05 {
+                    self.lastPasteboardCheckTime = now
+                    if self.dragPasteboard.changeCount != self.pasteboardChangeCount && self.hasValidDragContent() {
+                        self.isContentDragging = true
+                    }
+                }
             }
 
             if self.isContentDragging {
@@ -73,18 +88,27 @@ final class DragDetector {
         }
 
         mouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] _ in
-            guard let self = self else { return }
-            guard self.isDragging else { return }
-            
-            self.isDragging = false
-            self.isContentDragging = false
-            self.hasEnteredNotchRegion = false
-            self.pasteboardChangeCount = -1
+            guard let self = self, self.isDragging else { return }
+            self.resetDragState()
+        }
+
+        localMouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] event in
+            if self?.isDragging == true {
+                self?.resetDragState()
+            }
+            return event
+        }
+
+        localEscapeMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            if event.keyCode == 53 && self?.isDragging == true {
+                self?.resetDragState()
+            }
+            return event
         }
     }
 
     func stopMonitoring() {
-        [mouseDownMonitor, mouseDraggedMonitor, mouseUpMonitor].forEach { monitor in
+        [mouseDownMonitor, mouseDraggedMonitor, mouseUpMonitor, localMouseUpMonitor, localEscapeMonitor].forEach { monitor in
             if let monitor = monitor {
                 NSEvent.removeMonitor(monitor)
             }
@@ -92,9 +116,9 @@ final class DragDetector {
         mouseDownMonitor = nil
         mouseDraggedMonitor = nil
         mouseUpMonitor = nil
-        isDragging = false
-        isContentDragging = false
-        hasEnteredNotchRegion = false
+        localMouseUpMonitor = nil
+        localEscapeMonitor = nil
+        resetDragState()
     }
 
     deinit {

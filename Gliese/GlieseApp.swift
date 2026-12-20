@@ -3,23 +3,12 @@ import Combine
 import Defaults
 import GlieseCore
 import KeyboardShortcuts
-import Sparkle
 import SwiftUI
 
 @main
 struct GlieseApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @Default(.menubarIcon) var showMenuBarIcon
-    @Environment(\.openWindow) var openWindow
-
-    let updaterController: SPUStandardUpdaterController
-
-    init() {
-        updaterController = SPUStandardUpdaterController(
-            startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
-
-        SettingsWindowController.shared.setUpdaterController(updaterController)
-    }
 
     var body: some Scene {
         MenuBarExtra("Gliese", systemImage: "sparkle", isInserted: $showMenuBarIcon) {
@@ -42,25 +31,22 @@ struct GlieseApp: App {
 }
 
 class AppDelegate: NSObject, NSApplicationDelegate {
-    var statusItem: NSStatusItem?
     var windows: [String: NSWindow] = [:]
     var viewModels: [String: BoringViewModel] = [:]
     var window: NSWindow?
-    let vm: BoringViewModel = .init()
-    @ObservedObject var coordinator = BoringViewCoordinator.shared
+    let vm: BoringViewModel = MainActor.assumeIsolated { .init() }
+    let coordinator = BoringViewCoordinator.shared
     var quickShareService = QuickShareService.shared
-    var whatsNewWindow: NSWindow?
-    var timer: Timer?
     var closeNotchTask: Task<Void, Never>?
     private var previousScreens: [NSScreen]?
-    private var onboardingWindowController: NSWindowController?
     private var screenLockedObserver: Any?
     private var screenUnlockedObserver: Any?
     private var workspaceSleepObservers: [NSObjectProtocol] = []
     private var isScreenLocked: Bool = false
     private var isSystemSleeping: Bool = false
     private var isDisplaySleeping: Bool = false
-    private var windowScreenDidChangeObserver: Any?
+    private var skyLightDisableTask: Task<Void, Never>?
+    private var windowScreenDidChangeObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
     private var dragDetectors: [String: DragDetector] = [:]
     private var sigtermSource: DispatchSourceSignal?
     private var sigintSource: DispatchSourceSignal?
@@ -87,18 +73,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
         workspaceSleepObservers.removeAll()
+        skyLightDisableTask?.cancel()
+        skyLightDisableTask = nil
+        closeNotchTask?.cancel()
+        closeNotchTask = nil
         MainActor.assumeIsolated {
             WebcamManager.shared.stopAll()
-        }
-        MusicManager.shared.destroy()
-        Task { @MainActor in
             GlieseMultiSourceMediaManager.shared.stop()
             GlieseAudioMixerManager.shared.stopAllEngines()
             GlieseClipboardManager.shared.stopAndWipe()
             GlieseSystemMetricsManager.shared.stopSampling()
+            ShelfItemViewModel.releaseCopiedURLs()
         }
+        MusicManager.shared.destroy()
         cleanupDragDetectors()
         cleanupWindows()
+        NotchSpaceManager.shared.notchSpace.destroy()
         XPCHelperClient.shared.disconnect()
     }
 
@@ -110,6 +100,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor
     func onScreenLocked(_ notification: Notification) {
         isScreenLocked = true
+        skyLightDisableTask?.cancel()
+        skyLightDisableTask = nil
         syncCameraSystemBlock()
         if !Defaults[.showOnLockScreen] {
             cleanupWindows()
@@ -124,13 +116,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         syncCameraSystemBlock()
         if !Defaults[.showOnLockScreen] {
             adjustWindowPosition(changeAlpha: true)
-        } else {
-            disableSkyLightOnAllWindows()
         }
+        disableSkyLightOnAllWindows()
     }
     
     @MainActor
     private func enableSkyLightOnAllWindows() {
+        skyLightDisableTask?.cancel()
+        skyLightDisableTask = nil
         if Defaults[.showOnAllDisplays] {
             windows.values.forEach { window in
                 if let skyWindow = window as? BoringNotchSkyLightWindow {
@@ -146,23 +139,39 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     
     @MainActor
     private func disableSkyLightOnAllWindows() {
-        // Delay disabling SkyLight to avoid flicker during unlock transition
-        Task {
-            try? await Task.sleep(for: .milliseconds(150))
-            await MainActor.run {
-                if Defaults[.showOnAllDisplays] {
-                    self.windows.values.forEach { window in
-                        if let skyWindow = window as? BoringNotchSkyLightWindow {
-                            skyWindow.disableSkyLight()
-                        }
-                    }
-                } else {
-                    if let skyWindow = self.window as? BoringNotchSkyLightWindow {
+        skyLightDisableTask?.cancel()
+        skyLightDisableTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(150))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, !self.isScreenLocked else { return }
+            if Defaults[.showOnAllDisplays] {
+                self.windows.values.forEach { window in
+                    if let skyWindow = window as? BoringNotchSkyLightWindow {
                         skyWindow.disableSkyLight()
                     }
                 }
+            } else {
+                if let skyWindow = self.window as? BoringNotchSkyLightWindow {
+                    skyWindow.disableSkyLight()
+                }
             }
+            self.skyLightDisableTask = nil
         }
+    }
+
+    private func tearDownWindow(_ window: NSWindow) {
+        let key = ObjectIdentifier(window)
+        if let obs = windowScreenDidChangeObservers.removeValue(forKey: key) {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        NotchSpaceManager.shared.notchSpace.windows.remove(window)
+        if let skyWindow = window as? BoringNotchSkyLightWindow {
+            skyWindow.disableSkyLight()
+        }
+        window.close()
     }
 
     private func cleanupWindows(shouldInvert: Bool = false) {
@@ -172,19 +181,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let shouldCleanupMulti = shouldInvert ? !Defaults[.showOnAllDisplays] : Defaults[.showOnAllDisplays]
         
         if shouldCleanupMulti {
-            windows.values.forEach { window in
-                window.close()
-                NotchSpaceManager.shared.notchSpace.windows.remove(window)
+            for viewModel in viewModels.values {
+                viewModel.destroy()
+            }
+            viewModels.removeAll()
+            for window in windows.values {
+                tearDownWindow(window)
             }
             windows.removeAll()
-            viewModels.removeAll()
         } else if let window = window {
-            window.close()
-            NotchSpaceManager.shared.notchSpace.windows.remove(window)
-            if let obs = windowScreenDidChangeObserver {
-                NotificationCenter.default.removeObserver(obs)
-                windowScreenDidChangeObserver = nil
-            }
+            vm.stopCameraPreview()
+            tearDownWindow(window)
             self.window = nil
         }
     }
@@ -196,6 +203,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         dragDetectors.removeAll()
     }
 
+    @MainActor
     private func setupDragDetectors() {
         cleanupDragDetectors()
 
@@ -242,8 +250,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         detector.startMonitoring()
     }
 
+    @MainActor
     private func handleDragEntersNotchRegion(onScreen screen: NSScreen) {
-        guard let uuid = screen.displayUUID else { return }
+        guard Defaults[.boringShelf], let uuid = screen.displayUUID else { return }
         
         if Defaults[.showOnAllDisplays], let viewModel = viewModels[uuid] {
             viewModel.open()
@@ -254,13 +263,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @MainActor
     private func createBoringNotchWindow(for screen: NSScreen, with viewModel: BoringViewModel) -> NSWindow {
         let rect = NSRect(x: 0, y: 0, width: windowSize.width, height: windowSize.height)
         let styleMask: NSWindow.StyleMask = [.borderless, .nonactivatingPanel, .utilityWindow, .hudWindow]
         
         let window = BoringNotchSkyLightWindow(contentRect: rect, styleMask: styleMask, backing: .buffered, defer: false)
         
-        if isScreenLocked {
+        if isScreenLocked && Defaults[.showOnLockScreen] {
             window.enableSkyLight()
         } else {
             window.disableSkyLight()
@@ -274,7 +284,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window.orderFrontRegardless()
         NotchSpaceManager.shared.notchSpace.windows.insert(window)
 
-        windowScreenDidChangeObserver = NotificationCenter.default.addObserver(
+        let obs = NotificationCenter.default.addObserver(
             forName: NSWindow.didChangeScreenNotification,
             object: window,
             queue: .main) { [weak self] _ in
@@ -282,6 +292,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     self?.setupDragDetectors()
                 }
         }
+        windowScreenDidChangeObservers[ObjectIdentifier(window)] = obs
         return window
     }
 
@@ -345,13 +356,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(
             forName: Notification.Name.automaticallySwitchDisplayChanged, object: nil, queue: nil
         ) { [weak self] _ in
-            guard let self = self, let window = self.window else { return }
             Task { @MainActor in
-                let shouldShow = self.coordinator.selectedScreenUUID == self.coordinator.preferredScreenUUID
-                window.alphaValue = shouldShow ? 1 : 0
-                if !shouldShow {
-                    self.vm.stopCameraPreview()
-                }
+                guard let self else { return }
+                self.adjustWindowPosition(changeAlpha: true)
+                self.setupDragDetectors()
             }
         }
 
@@ -449,7 +457,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         KeyboardShortcuts.onKeyDown(for: .toggleNotchOpen) { [weak self] in
-            Task { [weak self] in
+            Task { @MainActor [weak self] in
                 guard let self = self else { return }
 
                 let mouseLocation = NSEvent.mouseLocation
@@ -472,32 +480,26 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
                 switch viewModel.notchState {
                 case .closed:
-                    await MainActor.run {
-                        viewModel.open()
-                    }
+                    viewModel.open()
 
-                    let task = Task { [weak viewModel] in
+                    self.closeNotchTask = Task { @MainActor [weak viewModel] in
                         do {
                             try await Task.sleep(for: .seconds(3))
-                            await MainActor.run {
-                                viewModel?.close()
-                            }
+                            guard !Task.isCancelled else { return }
+                            viewModel?.close()
                         } catch { }
                     }
-                    self.closeNotchTask = task
                 case .open:
-                    await MainActor.run {
-                        viewModel.close()
-                    }
+                    viewModel.close()
                 }
             }
         }
 
         if !Defaults[.showOnAllDisplays] {
-            let viewModel = self.vm
-            let window = createBoringNotchWindow(
-                for: NSScreen.main ?? NSScreen.screens.first!, with: viewModel)
-            self.window = window
+            if let initialScreen = NSScreen.main ?? NSScreen.screens.first {
+                let window = createBoringNotchWindow(for: initialScreen, with: self.vm)
+                self.window = window
+            }
             adjustWindowPosition(changeAlpha: true)
         } else {
             adjustWindowPosition(changeAlpha: true)
@@ -508,23 +510,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         previousScreens = NSScreen.screens
     }
 
-    func playWelcomeSound() {
-        let audioPlayer = AudioPlayer()
-        audioPlayer.play(fileName: "boring", fileExtension: "m4a")
-    }
-
-    func deviceHasNotch() -> Bool {
-        if #available(macOS 12.0, *) {
-            for screen in NSScreen.screens {
-                if screen.safeAreaInsets.top > 0 {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
     @objc func screenConfigurationDidChange() {
+        MainActor.assumeIsolated {
+            NSScreenUUIDCache.shared.rebuildCacheNow()
+        }
         let currentScreens = NSScreen.screens
 
         let screensChanged =
@@ -537,24 +526,28 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         if screensChanged {
             DispatchQueue.main.async { [weak self] in
-                self?.cleanupWindows()
-                self?.adjustWindowPosition()
-                self?.setupDragDetectors()
+                guard let self else { return }
+                NSScreenUUIDCache.shared.rebuildCacheNow()
+                self.cleanupWindows()
+                self.adjustWindowPosition()
+                self.setupDragDetectors()
             }
         }
     }
 
+    @MainActor
     @objc func adjustWindowPosition(changeAlpha: Bool = false) {
+        if isScreenLocked && !Defaults[.showOnLockScreen] {
+            return
+        }
         if Defaults[.showOnAllDisplays] {
             let currentScreenUUIDs = Set(NSScreen.screens.compactMap { $0.displayUUID })
 
-            for uuid in windows.keys where !currentScreenUUIDs.contains(uuid) {
-                if let window = windows[uuid] {
-                    viewModels[uuid]?.stopCameraPreview()
-                    window.close()
-                    NotchSpaceManager.shared.notchSpace.windows.remove(window)
-                    windows.removeValue(forKey: uuid)
-                    viewModels.removeValue(forKey: uuid)
+            for uuid in Array(windows.keys) where !currentScreenUUIDs.contains(uuid) {
+                viewModels[uuid]?.destroy()
+                viewModels.removeValue(forKey: uuid)
+                if let window = windows.removeValue(forKey: uuid) {
+                    tearDownWindow(window)
                 }
             }
 
@@ -613,59 +606,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
-    }
-
-    @objc func togglePopover(_ sender: Any?) {
-        if window?.isVisible == true {
-            vm.stopCameraPreview()
-            window?.orderOut(nil)
-        } else {
-            window?.orderFrontRegardless()
-        }
-    }
-
-    @objc func showMenu() {
-        statusItem?.menu?.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
-    }
-
-    @objc func quitAction() {
-        NSApplication.shared.terminate(self)
-    }
-
-    private func showOnboardingWindow(step: OnboardingStep = .welcome) {
-        if onboardingWindowController == nil {
-            let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 400, height: 600),
-                styleMask: [.titled, .fullSizeContentView],
-                backing: .buffered,
-                defer: false
-            )
-            window.center()
-            window.title = "Onboarding"
-            window.titlebarAppearsTransparent = true
-            window.titleVisibility = .hidden
-            window.contentView = NSHostingView(
-                rootView: OnboardingView(
-                    step: step,
-                    onFinish: {
-                        window.orderOut(nil)
-                        window.close()
-                        NSApp.deactivate()
-                    },
-                    onOpenSettings: {
-                        window.close()
-                        SettingsWindowController.shared.showWindow()
-                    }
-                ))
-            window.isRestorable = false
-            window.identifier = NSUserInterfaceItemIdentifier("OnboardingWindow")
-
-            onboardingWindowController = NSWindowController(window: window)
-        }
-
-        NSApp.activate(ignoringOtherApps: true)
-        onboardingWindowController?.window?.makeKeyAndOrderFront(nil)
-        onboardingWindowController?.window?.orderFrontRegardless()
     }
 }
 

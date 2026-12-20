@@ -10,9 +10,25 @@ final class FullscreenMediaDetector: ObservableObject {
     @Published var fullscreenStatus: [String: Bool] = [:]
     
     private var monitorTask: Task<Void, Never>?
+    private var cancellables = Set<AnyCancellable>()
+    private var lastSpaces: [MacroVisionKit.FullScreenMonitor.SpaceInfo] = []
     
     private init() {
         startMonitoring()
+        Defaults.publisher(.hideNotchOption)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.updateStatus(with: self.lastSpaces)
+            }
+            .store(in: &cancellables)
+        MusicManager.shared.$bundleIdentifier
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.updateStatus(with: self.lastSpaces)
+            }
+            .store(in: &cancellables)
     }
     
     deinit {
@@ -23,24 +39,33 @@ final class FullscreenMediaDetector: ObservableObject {
         monitorTask = Task { @MainActor in
             let stream = await FullScreenMonitor.shared.spaceChanges()
             for await spaces in stream {
-                updateStatus(with: spaces)
+                self.lastSpaces = spaces
+                self.updateStatus(with: spaces)
             }
         }
     }
     
     private func updateStatus(with spaces: [MacroVisionKit.FullScreenMonitor.SpaceInfo]) {
         var newStatus: [String: Bool] = [:]
+        let option = Defaults[.hideNotchOption]
+        let musicSourceBundle = MusicManager.shared.bundleIdentifier
         
         for space in spaces {
-            if let uuid = space.screenUUID {
-                let shouldDetect: Bool
-                if Defaults[.hideNotchOption] == .nowPlayingOnly, let musicSourceBundle = MusicManager.shared.bundleIdentifier  {
+            guard let uuid = space.screenUUID else { continue }
+            let shouldDetect: Bool
+            switch option {
+            case .always:
+                shouldDetect = true
+            case .nowPlayingOnly:
+                if let musicSourceBundle, !musicSourceBundle.isEmpty {
                     shouldDetect = space.runningApps.contains(musicSourceBundle)
                 } else {
-                    shouldDetect = true
+                    shouldDetect = false
                 }
-                newStatus[uuid] = shouldDetect
+            case .never:
+                shouldDetect = false
             }
+            newStatus[uuid] = shouldDetect
         }
         
         self.fullscreenStatus = newStatus

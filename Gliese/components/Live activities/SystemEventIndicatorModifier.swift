@@ -65,8 +65,10 @@ struct HUDProgressAppearance {
     }
 
     static func colorsMatch(_ lhs: NSColor, _ rhs: NSColor) -> Bool {
-        let c1 = lhs.usingColorSpace(.sRGB) ?? lhs
-        let c2 = rhs.usingColorSpace(.sRGB) ?? rhs
+        guard let c1 = lhs.usingColorSpace(.sRGB),
+              let c2 = rhs.usingColorSpace(.sRGB) else {
+            return false
+        }
         return abs(c1.redComponent - c2.redComponent) < 0.015
             && abs(c1.greenComponent - c2.greenComponent) < 0.015
             && abs(c1.blueComponent - c2.blueComponent) < 0.015
@@ -141,7 +143,7 @@ struct HUDProgressAppearance {
             return (lifted, isAchromaticWhite(lifted))
 
         case .albumArt:
-            let hasActiveTrack = isPlaying || (!songTitle.isEmpty && songTitle != "I'm Handsome" && !isNearDefaultWhite(albumArtAvgColor))
+            let hasActiveTrack = isPlaying || (!songTitle.isEmpty && !isNearDefaultWhite(albumArtAvgColor))
             guard hasActiveTrack else {
                 return (.white, true)
             }
@@ -261,16 +263,8 @@ struct HUDProgressAppearance {
 }
 
 struct SystemEventIndicatorModifier: View {
-    @EnvironmentObject var vm: BoringViewModel
     @Binding var eventType: SneakContentType
-    @Binding var value: CGFloat {
-        didSet {
-            DispatchQueue.main.async {
-                self.sendEventBack(value)
-                self.vm.objectWillChange.send()
-            }
-        }
-    }
+    @Binding var value: CGFloat
     @Binding var icon: String
     let showSlider: Bool = false
     var sendEventBack: (CGFloat) -> Void
@@ -301,29 +295,18 @@ struct SystemEventIndicatorModifier: View {
                         .contentTransition(.interpolate)
                         .frame(width: 20, height: 15)
                         .foregroundStyle(.white)
-                case .mic:
-                    Image(systemName: "mic")
-                        .symbolVariant(value > 0 ? .none : .slash)
-                        .contentTransition(.interpolate)
-                        .frame(width: 20, height: 15)
-                        .foregroundStyle(.white)
-                default:
+                case .music:
                     EmptyView()
             }
-            if (eventType != .mic) {
-                DraggableProgressBar(value: $value)
-                if Defaults[.showClosedNotchHUDPercentage] {
-                    Text("\(Int(value * 100))%")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white)
-                        .monospacedDigit()
-                        .frame(width: 35, alignment: .trailing)
-                }
-            } else {
-                Text("Mic \(value > 0 ? "unmuted" : "muted")")
-                    .foregroundStyle(.gray)
-                    .lineLimit(1)
-                    .allowsTightening(true)
+            DraggableProgressBar(value: $value, onChange: { newValue in
+                sendEventBack(newValue)
+            })
+            if Defaults[.showClosedNotchHUDPercentage] {
+                Text("\(Int(value * 100))%")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
+                    .monospacedDigit()
+                    .frame(width: 35, alignment: .trailing)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

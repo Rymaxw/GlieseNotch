@@ -3,19 +3,22 @@ import SkyLightWindow
 import Defaults
 import Combine
 
+private enum SkyLightLibrary {
+    static let removeWindowsFromSpaces: (@convention(c) (Int32, CFArray, CFArray) -> Int32)? = {
+        guard let handler = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight", RTLD_NOW),
+              let sym = dlsym(handler, "SLSRemoveWindowsFromSpaces") else {
+            return nil
+        }
+        return unsafeBitCast(sym, to: (@convention(c) (Int32, CFArray, CFArray) -> Int32).self)
+    }()
+}
+
 extension SkyLightOperator {
     func undelegateWindow(_ window: NSWindow) {
-        typealias F_SLSRemoveWindowsFromSpaces = @convention(c) (Int32, CFArray, CFArray) -> Int32
-        
-        let handler = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight", RTLD_NOW)
-        guard let SLSRemoveWindowsFromSpaces = unsafeBitCast(
-            dlsym(handler, "SLSRemoveWindowsFromSpaces"),
-            to: F_SLSRemoveWindowsFromSpaces?.self
-        ) else {
+        guard let removeFn = SkyLightLibrary.removeWindowsFromSpaces else {
             return
         }
-        
-        _ = SLSRemoveWindowsFromSpaces(
+        _ = removeFn(
             connection,
             [window.windowNumber] as CFArray,
             [space] as CFArray

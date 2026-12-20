@@ -167,4 +167,29 @@ struct PlaybackClockTests {
         fake = 26.6
         #expect(abs((clock.position() ?? -1) - 15.1) < 0.0001)
     }
+
+    @Test("nil position preserves pause, resume, rate change, and unanchored state")
+    func nilPositionTransitions() {
+        let fake = 10.0
+        let unanchored = PlaybackClock(now: { fake })
+        #expect(unanchored.apply(PlaybackSnapshot(positionSeconds: nil, durationSeconds: 200, playing: true, rate: 1.0)))
+        #expect(unanchored.position() == nil)
+        #expect(unanchored.isPlaying())
+
+        var t = 10.0
+        let clock = PlaybackClock(now: { t })
+        #expect(clock.apply(PlaybackSnapshot(positionSeconds: 20, durationSeconds: 100, playing: true, rate: 1.0)))
+        t = 15.0
+        #expect(clock.apply(PlaybackSnapshot(positionSeconds: nil, durationSeconds: 100, playing: false, rate: 0.0)))
+        #expect(clock.position() == 25.0)
+        t = 40.0
+        #expect(clock.apply(PlaybackSnapshot(positionSeconds: nil, durationSeconds: 100, playing: true, rate: 2.0)))
+        #expect(clock.position() == 25.0)
+        t = 42.0
+        #expect(clock.position() == 29.0)
+        #expect(clock.apply(PlaybackSnapshot(positionSeconds: nil, durationSeconds: 100, playing: true, rate: 0.5)))
+        #expect(clock.position() == 29.0)
+        t = 46.0
+        #expect(clock.position() == 31.0)
+    }
 }

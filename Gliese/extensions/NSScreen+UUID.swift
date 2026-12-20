@@ -51,6 +51,10 @@ final class NSScreenUUIDCache {
         }
     }
     
+    func rebuildCacheNow() {
+        rebuildCache()
+    }
+
     private func rebuildCache() {
         var newCache: [String: NSScreen] = [:]
         
